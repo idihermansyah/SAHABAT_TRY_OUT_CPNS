@@ -1,0 +1,1462 @@
+import os  # Mengelola sistem berkas dan jalur direktori aplikasi web
+import re  # Melakukan validasi format alamat email menggunakan ekspresi reguler
+import json  # Mengurai kamus bobot skor opsi A-E dari string JSON
+import time  # Mengatur pengukuran waktu eksekusi sesi ujian
+import uuid  # Membangkitkan identitas unik setiap transaksi notifikasi pendaftaran
+import random  # Menyediakan pengacakan butir soal dan opsi jawaban secara terisolasi
+import hashlib  # Menghasilkan seed deterministik SHA-256 berbasis email peserta
+import smtplib  # Mengirimkan notifikasi email otomatis ke administrator sistem
+from datetime import datetime, timedelta  # Menghitung durasi hitung mundur ruang ujian CAT BKN
+from email.mime.text import MIMEText  # Menyusun isi teks pesan notifikasi email
+from email.mime.multipart import MIMEMultipart  # Menyusun amplop standar email MIME
+from io import BytesIO  # Menyediakan buffer memori untuk ekspor unduhan Excel templat soal
+
+import numpy as np  # Mengelola array numerik untuk grafik visualisasi hasil ujian
+import pandas as pd  # Mengelola pembacaan, penyaringan, dan penyimpanan data CSV
+import matplotlib.pyplot as plt  # Merender 4 grafik analisis capaian pasca-ujian
+import streamlit as st  # Kerangka kerja utama antarmuka aplikasi web interaktif
+
+st.set_page_config(  # Mengatur konfigurasi halaman web Streamlit pada pemuatan awal
+    page_title="SAHABAT TRY OUT CPNS (SKD) — Standar Resmi CAT BKN",  # Judul pada tab peramban
+    page_icon="🏛️",  # Ikon resmi aplikasi pada tab peramban
+    layout="wide",  # Menggunakan tata letak layar lebar responsif
+    initial_sidebar_state="collapsed"  # Melipat bilah samping secara bawaan agar layar fokus
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))  # Menentukan direktori akar tempat app.py berada
+IMG_DIR = os.path.join(BASE_DIR, "gambar_soal")  # Menentukan folder gambar pendukung soal figural
+os.makedirs(IMG_DIR, exist_ok=True)  # Membuat folder gambar soal apabila belum tersedia
+
+FILE_USERS = os.path.join(BASE_DIR, "db_peserta_cpns.csv")  # Jalur berkas database akun peserta
+FILE_SOAL = os.path.join(BASE_DIR, "db_bank_soal_skd.csv")  # Jalur berkas database bank soal 330 butir
+FILE_HASIL = os.path.join(BASE_DIR, "db_hasil_tryout.csv")  # Jalur berkas database riwayat skor ujian
+FILE_INFO = os.path.join(BASE_DIR, "db_pengumuman_materi.csv")  # Jalur berkas database pengumuman & materi
+FILE_NOTIF = os.path.join(BASE_DIR, "db_notifikasi_admin.csv")  # Jalur berkas database log notifikasi admin
+
+ADMIN_EMAIL_UTAMA = "idihermansyah@lembahdempo.ac.id"  # Alamat email resmi Administrator utama
+KODE_AKSES_ADMIN = "Ped2nncdba"  # Kata sandi otorisasi masuk Workspace Pengelola Admin & Operator
+
+PASSING_GRADE_BKN = {"TWK": 65, "TIU": 80, "TKP": 166}  # Nilai ambang batas kelulusan resmi CAT BKN
+SKOR_MAKS_BKN = {"TWK": 150, "TIU": 175, "TKP": 225, "TOTAL": 550}  # Skor maksimum teoritis SKD BKN
+
+KONFIG_PAKET = {  # Kamus konfigurasi 10 pilihan paket Try Out (4 Gratis & 6 Berbayar)
+    "Gratis_1_Gabungan_10": {  # Pilihan 1 akun gratis: 10 soal campuran tiga subtes
+        "Label": "Gratis — Pilihan 1: 10 Soal Gabungan (TWK, TIU, & TKP)",  # Label tampilan antarmuka
+        "Tier": "Gratis",  # Tier akun gratis
+        "Komposisi": {"TWK": 3, "TIU": 3, "TKP": 4},  # Proporsi 3 TWK + 3 TIU + 4 TKP
+        "Total_Soal": 10,  # Jumlah butir soal
+        "Biaya": "Rp 0 (Gratis)"  # Biaya gratis
+    },
+    "Gratis_2_TWK_10": {  # Pilihan 2 akun gratis: 10 soal khusus TWK
+        "Label": "Gratis — Pilihan 2: 10 Soal Khusus TWK",  # Label tampilan antarmuka
+        "Tier": "Gratis",  # Tier akun gratis
+        "Komposisi": {"TWK": 10, "TIU": 0, "TKP": 0},  # 10 soal TWK
+        "Total_Soal": 10,  # Jumlah butir soal
+        "Biaya": "Rp 0 (Gratis)"  # Biaya gratis
+    },
+    "Gratis_3_TIU_10": {  # Pilihan 3 akun gratis: 10 soal khusus TIU
+        "Label": "Gratis — Pilihan 3: 10 Soal Khusus TIU",  # Label tampilan antarmuka
+        "Tier": "Gratis",  # Tier akun gratis
+        "Komposisi": {"TWK": 0, "TIU": 10, "TKP": 0},  # 10 soal TIU
+        "Total_Soal": 10,  # Jumlah butir soal
+        "Biaya": "Rp 0 (Gratis)"  # Biaya gratis
+    },
+    "Gratis_4_TKP_10": {  # Pilihan 4 akun gratis: 10 soal khusus TKP
+        "Label": "Gratis — Pilihan 4: 10 Soal Khusus TKP",  # Label tampilan antarmuka
+        "Tier": "Gratis",  # Tier akun gratis
+        "Komposisi": {"TWK": 0, "TIU": 0, "TKP": 10},  # 10 soal TKP
+        "Total_Soal": 10,  # Jumlah butir soal
+        "Biaya": "Rp 0 (Gratis)"  # Biaya gratis
+    },
+    "Berbayar_1_Mudah_110": {  # Pilihan 1 akun berbayar: 110 soal tingkat Mudah (TWK, TIU, dan TKP)
+        "Label": "Berbayar — Pilihan 1: 110 Soal TINGKAT MUDAH (TWK, TIU, dan TKP)",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 30, "TIU": 35, "TKP": 45},  # Komposisi resmi 110 soal BKN
+        "Filter_Kesulitan": "Mudah",  # Filter tingkat kesulitan Mudah
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    },
+    "Berbayar_2_Sedang_110": {  # Pilihan 2 akun berbayar: 110 soal tingkat Sedang (TWK, TIU, dan TKP)
+        "Label": "Berbayar — Pilihan 2: 110 Soal TINGKAT SEDANG (TWK, TIU, dan TKP)",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 30, "TIU": 35, "TKP": 45},  # Komposisi resmi 110 soal BKN
+        "Filter_Kesulitan": "Sedang",  # Filter tingkat kesulitan Sedang
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    },
+    "Berbayar_3_HOTS_110": {  # Pilihan 3 akun berbayar: 110 soal tingkat HOTS (TWK, TIU, dan TKP)
+        "Label": "Berbayar — Pilihan 3: 110 Soal TINGKAT HOTS (TWK, TIU, dan TKP)",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 30, "TIU": 35, "TKP": 45},  # Komposisi resmi 110 soal BKN
+        "Filter_Kesulitan": "HOTS",  # Filter tingkat kesulitan HOTS
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    },
+    "Berbayar_4_TWK_110": {  # Pilihan 4 akun berbayar: 110 soal khusus TWK
+        "Label": "Berbayar — Pilihan 4: 110 Soal TWK",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 110, "TIU": 0, "TKP": 0},  # 110 soal TWK
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    },
+    "Berbayar_5_TIU_110": {  # Pilihan 5 akun berbayar: 110 soal khusus TIU
+        "Label": "Berbayar — Pilihan 5: 110 Soal TIU",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 0, "TIU": 110, "TKP": 0},  # 110 soal TIU
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    },
+    "Berbayar_6_TKP_110": {  # Pilihan 6 akun berbayar: 110 soal khusus TKP
+        "Label": "Berbayar — Pilihan 6: 110 Soal TKP",  # Label antarmuka
+        "Tier": "Berbayar",  # Tier berbayar
+        "Komposisi": {"TWK": 0, "TIU": 0, "TKP": 110},  # 110 soal TKP
+        "Total_Soal": 110,  # Total 110 soal
+        "Biaya": "Rp 20.000"  # Biaya kontribusi
+    }
+}
+
+def samarkan_email(email_str):  # Fungsi penyamaran alamat email pada tampilan publik
+    teks = str(email_str).strip()  # Membersihkan spasi berlebih
+    if "@" not in teks:  # Validasi keberadaan karakter pemisah domain
+        return "***"  # Mengembalikan tanda samaran
+    nama, domain = teks.split("@", 1)  # Memisahkan nama pengguna dan domain
+    prefix = nama[:2] if len(nama) >= 2 else nama[:1]  # Mengambil dua huruf awal
+    return f"{prefix}***@{domain}"  # Mengembalikan alamat email yang sudah disamarkan
+
+@st.cache_data(ttl=5, show_spinner=False)  # Menyimpan cache pembacaan CSV 5 detik agar navigasi instan
+def muat_csv_cached(path_file, mtime_val, kolom_default):  # Fungsi pembaca CSV berbasis timestamp modifikasi
+    if os.path.exists(path_file):  # Mengecek keberadaan berkas di disk
+        try:  # Blok pembacaan aman
+            return pd.read_csv(path_file)  # Membaca DataFrame dari CSV
+        except Exception:  # Menangkap error pembacaan sementara
+            pass  # Lanjut ke fallback DataFrame kosong
+    return pd.DataFrame(columns=kolom_default)  # Mengembalikan DataFrame kosong berstruktur jika berkas belum ada
+
+def muat_csv_aman(path_file, kolom_default):  # Fungsi pembungkus pembacaan CSV yang aman dan cepat
+    mtime_val = os.path.getmtime(path_file) if os.path.exists(path_file) else 0.0  # Mengambil waktu modifikasi file
+    return muat_csv_cached(path_file, mtime_val, kolom_default).copy()  # Mengembalikan salinan DataFrame dari cache
+
+def pastikan_data_awal():  # Fungsi menjamin seluruh 5 basis data CSV tersedia saat aplikasi dijalankan mandiri
+    if not os.path.exists(FILE_USERS):  # Membuat akun contoh awal jika db_peserta_cpns.csv belum ada
+        pd.DataFrame([  # Data 2 peserta bawaan awal
+            {"User_ID": "USR-001", "Nama": "Andi Pratama, S.Kom.", "Email": "andi.pratama@gmail.com", "No_HP": "081278901122",
+             "Instansi_Tujuan": "Kementerian Keuangan", "Kategori_Pelamar": "Umum (100 Menit)", "Durasi_Menit": 100,
+             "Tier_Akun": "Berbayar", "Paket_Aktif": "Berbayar_1_Mudah_110", "Status_Verifikasi": "Terverifikasi", "Waktu_Daftar": "2026-12-01 08:15:00"},
+            {"User_ID": "USR-002", "Nama": "Siti Rahmawati, S.Pd.", "Email": "siti.rahma@gmail.com", "No_HP": "085267112233",
+             "Instansi_Tujuan": "Kementerian Pendidikan", "Kategori_Pelamar": "Umum (100 Menit)", "Durasi_Menit": 100,
+             "Tier_Akun": "Gratis", "Paket_Aktif": "Gratis_1_Gabungan_10", "Status_Verifikasi": "Terverifikasi", "Waktu_Daftar": "2026-12-01 09:20:00"}
+        ]).to_csv(FILE_USERS, index=False)  # Menyimpan ke CSV
+
+    if not os.path.exists(FILE_SOAL):  # Membuat 330 butir bank soal awal apabila dijalankan mandiri di Streamlit Cloud
+        templates = {  # Kamus templat soal cadangan
+            "TWK": ("Nasionalisme & Integritas", "Makna persatuan bangsa Indonesia sesuai sila ke-3 Pancasila adalah...",
+                    {"A": "Mengutamakan persatuan bangsa di atas golongan", "B": "Membatasi kerja sama antar daerah", "C": "Menyeragamkan adat istiadat", "D": "Mengutamakan kelompok pribadi", "E": "Menolak budaya luar"},
+                    "A", {"A": 5, "B": 0, "C": 0, "D": 0, "E": 0}, "Sila ke-3 Pancasila menempatkan persatuan dan kesatuan bangsa di atas kepentingan golongan."),
+            "TIU": ("Kemampuan Numerik & Logika", "Tentukan bilangan lanjutan dari deret: 4, 7, 13, 25, 49, ...",
+                    {"A": "85", "B": "97", "C": "98", "D": "101", "E": "95"},
+                    "B", {"A": 0, "B": 5, "C": 0, "D": 0, "E": 0}, "Selisih berlipat dua (+3, +6, +12, +24, +48), sehingga 49 + 48 = 97."),
+            "TKP": ("Pelayanan Publik", "Seorang warga lansia datang menjelang loket tutup dengan berkas kurang satu lembar fotokopi. Sikap Anda adalah...",
+                    {"A": "Membantu memfotokopikan berkas yang kurang dan segera memproses layanannya",
+                     "B": "Meminta warga mencari fotokopi di luar kantor terlebih dahulu",
+                     "C": "Menerima berkas namun menjanjikan proses minggu depan",
+                     "D": "Menolak melayani karena jam loket sudah berakhir",
+                     "E": "Menyuruh warga kembali esok hari"},
+                    "A", {"A": 5, "B": 4, "C": 3, "D": 1, "E": 2}, "Pelayanan publik prima mengutamakan empati dan solusi cepat bagi masyarakat.")
+        }
+        rows = []  # Penampung 330 baris soal
+        tingkat_arr = ["Mudah", "Sedang", "HOTS"]  # Sebaran merata tingkat kesulitan soal
+        for sub in ["TWK", "TIU", "TKP"]:  # Iterasi 3 subtes
+            topik, stem, opsi, knc, skr, pmb = templates[sub]  # Ekstrak templat
+            for i in range(1, 111):  # 110 soal per subtes
+                rows.append({  # Tambah rekaman soal
+                    "Kode_Soal": f"{sub}-{i:03d}", "Subtes": sub, "Topik": topik, "Tingkat_Kesulitan": tingkat_arr[(i - 1) % 3],
+                    "Pertanyaan": f"[Standar BKN #{i:03d}] {stem}",
+                    "Opsi_A": opsi["A"], "Opsi_B": opsi["B"], "Opsi_C": opsi["C"], "Opsi_D": opsi["D"], "Opsi_E": opsi["E"],
+                    "Kunci_Jawaban": knc, "Skor_A": skr["A"], "Skor_B": skr["B"], "Skor_C": skr["C"], "Skor_D": skr["D"], "Skor_E": skr["E"],
+                    "Skor_Opsi_JSON": json.dumps(skr), "Pembahasan": pmb, "Gambar_Path": ""
+                })
+        pd.DataFrame(rows).to_csv(FILE_SOAL, index=False)  # Simpan ke CSV
+
+    if not os.path.exists(FILE_INFO):  # Membuat pengumuman perdana dengan penulis resmi "SAHABAT CPNS"
+        pd.DataFrame([  # Data pengumuman perdana
+            {"ID_Info": "INF-001", "Kategori": "Pengumuman Resmi", "Judul": "Simulasi SKD Resmi Mengacu Standar CAT BKN (110 Soal)",
+             "Konten": "Komposisi resmi 30 TWK, 35 TIU, dan 45 TKP dengan durasi 100 menit (Umum) dan 130 menit (Penyandang Disabilitas Sensorik Netra).",
+             "Penulis": "SAHABAT CPNS", "Tanggal": "2026-12-01"}
+        ]).to_csv(FILE_INFO, index=False)  # Simpan ke CSV
+
+    if not os.path.exists(FILE_HASIL):  # Membuat header file hasil ujian jika belum tersedia
+        pd.DataFrame(columns=["ID_Hasil", "Waktu_Selesai", "Nama", "Email", "Instansi_Tujuan", "Paket_Ujian", "Total_Soal",
+                              "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Skor_Maks", "Durasi_Detik", "Status_Kelulusan"]).to_csv(FILE_HASIL, index=False)  # Simpan header CSV
+
+    if not os.path.exists(FILE_NOTIF):  # Membuat header file log notifikasi admin jika belum tersedia
+        pd.DataFrame(columns=["ID_Notif", "Waktu", "Tujuan_Email", "Nama_Peserta", "Email_Peserta", "Kategori_Pelamar", "Paket", "Status_Pengiriman"]).to_csv(FILE_NOTIF, index=False)  # Simpan header CSV
+
+pastikan_data_awal()  # Menjalankan verifikasi ketersediaan 5 file basis data CSV
+
+def kirim_notifikasi_pendaftaran(nama, email, hp, kategori_pelamar, paket_kode):  # Mengirim notifikasi registrasi ke email Admin
+    waktu_skrg = datetime.now().strftime("%Y-%m-%d %H:%M:%S")  # Mengambil stempel waktu saat registrasi
+    status = "Tercatat di Kotak Masuk Admin"  # Status cadangan saat mode non-SMTP
+    smtp_u = os.environ.get("SMTP_USER", "")  # Membaca kredensial SMTP pengirim dari environment
+    smtp_p = os.environ.get("SMTP_PASS", "")  # Membaca sandi aplikasi SMTP pengirim
+    if smtp_u and smtp_p:  # Jika kredensial SMTP aktif, kirimkan email langsung ke ADMIN_EMAIL_UTAMA
+        try:  # Blok pengiriman email SMTP SSL
+            msg = MIMEMultipart()  # Objek pesan MIME
+            msg["From"] = smtp_u  # Pengirim
+            msg["To"] = ADMIN_EMAIL_UTAMA  # Penerima Admin
+            msg["Subject"] = f"[SAHABAT CPNS] Registrasi Baru: {nama}"  # Subjek email
+            msg.attach(MIMEText(f"Peserta baru terdaftar: {nama} ({email}) | Paket: {paket_kode}", "plain"))  # Isi pesan
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=5) as srv:  # Koneksi SMTP Gmail SSL
+                srv.login(smtp_u, smtp_p)  # Autentikasi SMTP
+                srv.send_message(msg)  # Kirim email
+            status = f"Terkirim ke {ADMIN_EMAIL_UTAMA}"  # Status sukses
+        except Exception:  # Penanganan error jaringan
+            status = "Tercatat di Kotak Masuk Admin (SMTP Offline)"  # Status fallback aman
+
+    df_n = muat_csv_aman(FILE_NOTIF, ["ID_Notif", "Waktu", "Tujuan_Email", "Nama_Peserta", "Email_Peserta", "Kategori_Pelamar", "Paket", "Status_Pengiriman"])  # Muat log notifikasi
+    baru = pd.DataFrame([{  # Menyimpan catatan notifikasi ke log Panel Admin
+        "ID_Notif": f"NTF-{uuid.uuid4().hex[:6].upper()}",  # ID unik notifikasi
+        "Waktu": waktu_skrg,  # Waktu pendaftaran
+        "Tujuan_Email": ADMIN_EMAIL_UTAMA,  # Email Admin tujuan
+        "Nama_Peserta": nama,  # Nama peserta baru
+        "Email_Peserta": samarkan_email(email),  # Email tersamar
+        "Kategori_Pelamar": kategori_pelamar,  # Kategori durasi pelamar
+        "Paket": paket_kode,  # Kode paket dipilih
+        "Status_Pengiriman": status  # Status pengiriman
+    }])
+    pd.concat([df_n, baru], ignore_index=True).to_csv(FILE_NOTIF, index=False)  # Simpan log ke CSV
+
+def acak_soal_unik(df_bank, email_user, kode_paket, sesi=1):  # Mengacak soal & posisi opsi A-E secara unik per peserta
+    konfig = KONFIG_PAKET.get(kode_paket, KONFIG_PAKET["Gratis_1_Gabungan_10"])  # Mengambil spesifikasi paket
+    komposisi = konfig["Komposisi"]  # Mendapatkan kuota TWK, TIU, dan TKP
+    filter_kesulitan = konfig.get("Filter_Kesulitan", None)  # Mengambil filter tingkat kesulitan jika paket menetapkan level
+    seed_str = f"{str(email_user).strip().lower()}::{kode_paket}::SESI_{sesi}"  # Membentuk seed deterministik unik per email
+    seed_int = int(hashlib.sha256(seed_str.encode("utf-8")).hexdigest()[:12], 16)  # Konversi hash SHA-256 ke integer
+    rng = random.Random(seed_int)  # Inisialisasi PRNG terisolasi untuk peserta
+
+    hasil_soal = []  # Daftar penampung soal siap ujian
+    for sub in ["TWK", "TIU", "TKP"]:  # Iterasi ketiga subtes secara berurutan
+        butuh = komposisi.get(sub, 0)  # Jumlah soal yang dibutuhkan untuk subtes ini
+        if butuh <= 0:  # Lewati jika kuota nol
+            continue  # Lanjut subtes berikutnya
+        df_sub_all = df_bank[df_bank["Subtes"] == sub]  # Menyaring kandidat soal subtes
+        if filter_kesulitan and "Tingkat_Kesulitan" in df_sub_all.columns:  # Memprioritaskan tingkat kesulitan sesuai paket
+            kand_p = df_sub_all[df_sub_all["Tingkat_Kesulitan"] == filter_kesulitan].to_dict("records")  # Soal prioritas
+            kand_c = df_sub_all[df_sub_all["Tingkat_Kesulitan"] != filter_kesulitan].to_dict("records")  # Soal pelengkap
+            rng.shuffle(kand_p)  # Acak kandidat prioritas
+            rng.shuffle(kand_c)  # Acak kandidat pelengkap
+            kandidat = kand_p + kand_c  # Gabungkan daftar soal
+        else:  # Tanpa filter tingkat kesulitan khusus
+            kandidat = df_sub_all.to_dict("records")  # Mengambil kandidat soal subtes
+            rng.shuffle(kandidat)  # Mengacak urutan soal
+        terambil = kandidat[:min(butuh, len(kandidat))]  # Mengambil sejumlah kuota paket
+        for item in terambil:  # Mengacak urutan opsi jawaban A-E beserta bobot skornya
+            skor_asli = json.loads(item["Skor_Opsi_JSON"])  # Parsing kamus bobot opsi
+            pasangan = [  # Daftar tuple opsi dan bobotnya
+                ("A", item["Opsi_A"], int(skor_asli.get("A", 0))),  # Opsi A
+                ("B", item["Opsi_B"], int(skor_asli.get("B", 0))),  # Opsi B
+                ("C", item["Opsi_C"], int(skor_asli.get("C", 0))),  # Opsi C
+                ("D", item["Opsi_D"], int(skor_asli.get("D", 0))),  # Opsi D
+                ("E", item["Opsi_E"], int(skor_asli.get("E", 0))),  # Opsi E
+            ]
+            rng.shuffle(pasangan)  # Acak urutan opsi
+            opsi_tampil, bobot_tampil = {}, {}  # Penampung opsi & bobot baru
+            kunci_opt, maks_p = "A", -1  # Pelacak opsi optimal
+            for idx, (_, teks_o, nil_o) in enumerate(pasangan):  # Pemetaan ulang A-E
+                hrf = ["A", "B", "C", "D", "E"][idx]  # Huruf baru
+                opsi_tampil[hrf] = teks_o  # Simpan teks opsi
+                bobot_tampil[hrf] = nil_o  # Simpan nilai bobot
+                if nil_o > maks_p:  # Cek nilai maksimal
+                    maks_p = nil_o  # Perbarui skor maksimal
+                    kunci_opt = hrf  # Perbarui kunci optimal
+            s_baru = dict(item)  # Salin kamus soal
+            s_baru["Opsi_Tampil"] = opsi_tampil  # Simpan opsi teracak
+            s_baru["Bobot_Tampil"] = bobot_tampil  # Simpan bobot teracak
+            s_baru["Kunci_Tampil"] = kunci_opt  # Simpan kunci teracak
+            hasil_soal.append(s_baru)  # Tambahkan ke daftar soal ujian
+
+    for i, s in enumerate(hasil_soal, start=1):  # Memberikan nomor urut 1..N
+        s["Nomor_Urut"] = i  # Set nomor urut tampil
+    return hasil_soal  # Kembalikan list soal siap ujian
+
+def evaluasi_ujian_bkn(soal_list, jawaban_map, durasi_detik):  # Menghitung skor, kelulusan, dan Diagnosa Akademik Presisi
+    skor_sub = {"TWK": 0, "TIU": 0, "TKP": 0}  # Skor per subtes
+    maks_sub = {"TWK": 0, "TIU": 0, "TKP": 0}  # Skor maksimal per subtes
+    topik_map = {}  # Rekap skor per topik kompetensi
+    detail_rows = []  # Rincian evaluasi per butir
+
+    for s in soal_list:  # Iterasi evaluasi setiap nomor soal
+        no = s["Nomor_Urut"]  # Nomor urut soal
+        sub = s["Subtes"]  # Subtes soal
+        tpk = s["Topik"]  # Topik kompetensi
+        maks_sub[sub] += 5  # Tambah skor maksimal 5 poin
+        jwb = jawaban_map.get(no, "")  # Jawaban peserta
+        poin = int(s["Bobot_Tampil"].get(jwb, 0)) if jwb in ["A", "B", "C", "D", "E"] else 0  # Tidak menjawab = 0
+        skor_sub[sub] += poin  # Akumulasi skor subtes
+
+        if tpk not in topik_map:  # Inisialisasi topik jika belum ada
+            topik_map[tpk] = {"Subtes": sub, "Skor": 0, "Maks": 0}  # Kamus topik
+        topik_map[tpk]["Skor"] += poin  # Tambah skor topik
+        topik_map[tpk]["Maks"] += 5  # Tambah skor maksimal topik
+
+        detail_rows.append({  # Tambah baris detail butir
+            "No": no, "Kode_Soal": s["Kode_Soal"], "Subtes": sub, "Topik": tpk,
+            "Jawaban_Anda": jwb if jwb else "Tidak Dijawab (0)",
+            "Kunci_Optimal": s["Kunci_Tampil"], "Poin": poin,
+            "Pembahasan": s["Pembahasan"]
+        })
+
+    tot = skor_sub["TWK"] + skor_sub["TIU"] + skor_sub["TKP"]  # Total skor SKD
+    maks_tot = maks_sub["TWK"] + maks_sub["TIU"] + maks_sub["TKP"]  # Skor maksimal paket
+    is_paket_110_gab = (maks_sub["TWK"] == 150 and maks_sub["TIU"] == 175 and maks_sub["TKP"] == 225)  # Cek paket gabungan 110
+    if is_paket_110_gab:  # Validasi Passing Grade resmi BKN
+        lulus = (skor_sub["TWK"] >= 65) and (skor_sub["TIU"] >= 80) and (skor_sub["TKP"] >= 166)  # Ketiga subtes wajib memenuhi PG
+    else:  # Validasi paket latihan
+        lulus = (tot / max(maks_tot, 1)) >= 0.62  # Ambang proporsional
+
+    status_lulus = "LULUS PASSING GRADE BKN" if lulus else "BELUM MEMENUHI PASSING GRADE"  # Label status kelulusan
+    df_tp = pd.DataFrame([  # Tabel capaian per topik kompetensi
+        {"Topik": k, "Subtes": v["Subtes"], "Skor": v["Skor"], "Maks": v["Maks"],
+         "Persen": round(v["Skor"] / max(v["Maks"], 1) * 100, 1)}
+        for k, v in topik_map.items()
+    ]).sort_values(by="Persen", ascending=True)  # Urutkan dari topik terlemah
+
+    tempo = round(durasi_detik / max(len(soal_list), 1), 1)  # Rata-rata detik per soal
+    topik_lemah = df_tp.iloc[0]["Topik"] if len(df_tp) > 0 else "-"  # Topik terlemah
+    persen_lemah = df_tp.iloc[0]["Persen"] if len(df_tp) > 0 else 0  # Persentase topik terlemah
+    topik_kuat = df_tp.iloc[-1]["Topik"] if len(df_tp) > 0 else "-"  # Topik terkuat
+    persen_kuat = df_tp.iloc[-1]["Persen"] if len(df_tp) > 0 else 0  # Persentase topik terkuat
+
+    selisih_pg = []  # Daftar kekurangan poin terhadap Passing Grade BKN
+    if maks_sub["TWK"] == 150 and skor_sub["TWK"] < 65:  # Cek selisih TWK
+        selisih_pg.append(f"TWK kurang {65 - skor_sub['TWK']} poin")
+    if maks_sub["TIU"] == 175 and skor_sub["TIU"] < 80:  # Cek selisih TIU
+        selisih_pg.append(f"TIU kurang {80 - skor_sub['TIU']} poin")
+    if maks_sub["TKP"] == 225 and skor_sub["TKP"] < 166:  # Cek selisih TKP
+        selisih_pg.append(f"TKP kurang {166 - skor_sub['TKP']} poin")
+    catatan_pg = "Seluruh subtes melampaui ambang batas resmi BKN." if not selisih_pg else ("Target penguatan wajib: " + ", ".join(selisih_pg) + ".")
+
+    diagnosa = (  # Narasi Diagnosa Akademik Presisi
+        f"Hasil Evaluasi: {status_lulus} ({tot}/{maks_tot} poin). {catatan_pg} "
+        f"Tempo pengerjaan Anda {tempo} detik/soal (batas ideal CAT BKN 54.5 detik/soal). "
+        f"Kompetensi paling unggul pada '{topik_kuat}' ({persen_kuat}%), sedangkan prioritas latihan utama pada '{topik_lemah}' ({persen_lemah}%)."
+    )
+
+    return {  # Kembalikan hasil lengkap evaluasi
+        "TWK": skor_sub["TWK"], "TIU": skor_sub["TIU"], "TKP": skor_sub["TKP"],
+        "Total": tot, "Maks": maks_tot, "Status": status_lulus,
+        "Tempo": tempo, "Topik_Lemah": topik_lemah, "Topik_Kuat": topik_kuat,
+        "Diagnosa": diagnosa, "DF_Topik": df_tp, "DF_Detail": pd.DataFrame(detail_rows)
+    }
+
+if "portal_mode" not in st.session_state:  # Inisialisasi mode portal (Peserta Umum vs Admin/Operator)
+    q_portal = st.query_params.get("portal", "peserta")  # Baca parameter query URL ?portal=...
+    st.session_state["portal_mode"] = "admin" if str(q_portal).lower() == "admin" else "peserta"  # Set mode portal
+if "admin_terautentikasi" not in st.session_state:  # State autentikasi admin
+    st.session_state["admin_terautentikasi"] = False
+if "user_aktif" not in st.session_state:  # State sesi peserta aktif
+    st.session_state["user_aktif"] = None
+if "auto_ke_ruang_ujian" not in st.session_state:  # State pemicu perpindahan tab otomatis ke Ruang Ujian
+    st.session_state["auto_ke_ruang_ujian"] = False
+if "ujian_sedang_berjalan" not in st.session_state:  # State status ujian aktif
+    st.session_state["ujian_sedang_berjalan"] = False
+if "soal_ujian_aktif" not in st.session_state:  # State daftar soal sesi aktif
+    st.session_state["soal_ujian_aktif"] = []
+if "jawaban_ujian" not in st.session_state:  # State kamus jawaban peserta
+    st.session_state["jawaban_ujian"] = {}
+if "nomor_soal_aktif" not in st.session_state:  # State nomor soal yang sedang dibuka
+    st.session_state["nomor_soal_aktif"] = 1
+if "waktu_mulai_ujian" not in st.session_state:  # State stempel waktu mulai ujian
+    st.session_state["waktu_mulai_ujian"] = None
+if "durasi_ujian_detik" not in st.session_state:  # State total detik durasi ujian
+    st.session_state["durasi_ujian_detik"] = 6000
+if "hasil_ujian_terakhir" not in st.session_state:  # State hasil evaluasi terakhir
+    st.session_state["hasil_ujian_terakhir"] = None
+
+is_admin_portal = (st.session_state["portal_mode"] == "admin")  # Flag penentu tampilan portal aktif
+
+st.markdown(f"""
+<style>
+html, body, [class*="css"] {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }}
+.block-container {{ padding-top: 1.1rem; padding-bottom: 1.5rem; max-width: 1220px; }}
+{"section[data-testid='stSidebar'] { display: none !important; }" if not is_admin_portal else ""}
+.bkn-banner {{
+    background: linear-gradient(125deg, #071e3d 0%, #0b3b60 52%, #1e40af 100%);
+    color: #ffffff; padding: 22px 28px; border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: 4px solid #facc15; margin-bottom: 18px;
+    box-shadow: 0 12px 28px -6px rgba(11, 59, 96, 0.24);
+}}
+.bkn-banner-grid {{
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 16px;
+}}
+.bkn-badge-pill {{
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(250, 204, 21, 0.16); border: 1px solid rgba(250, 204, 21, 0.45);
+    color: #fde047; padding: 4px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+}}
+.bkn-main-title {{
+    font-size: 25px; font-weight: 800; letter-spacing: -0.3px;
+    margin-top: 8px; line-height: 1.25; color: #ffffff;
+}}
+.bkn-sub-info {{
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+}}
+.bkn-chip {{
+    background: rgba(255, 255, 255, 0.10); border: 1px solid rgba(255, 255, 255, 0.18);
+    padding: 5px 12px; border-radius: 8px; font-size: 12.5px; color: #f1f5f9; font-weight: 500;
+}}
+.bkn-emblem-card {{
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px; padding: 12px 18px; text-align: center; min-width: 155px;
+}}
+.admin-banner {{
+    background: linear-gradient(125deg, #090d16 0%, #0f172a 52%, #1e293b 100%);
+    color: #f8fafc; padding: 22px 28px; border-radius: 18px;
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    border-bottom: 4px solid #38bdf8; margin-bottom: 18px;
+    box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.28);
+}}
+.admin-badge-pill {{
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.42);
+    color: #7dd3fc; padding: 4px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+}}
+.admin-main-title {{
+    font-size: 24px; font-weight: 800; letter-spacing: -0.3px;
+    margin-top: 8px; line-height: 1.25; color: #ffffff;
+}}
+.admin-chip {{
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 5px 12px; border-radius: 8px; font-size: 12.5px; color: #e2e8f0; font-weight: 500;
+}}
+.admin-status-card {{
+    background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25);
+    border-radius: 14px; padding: 12px 18px; text-align: center; min-width: 165px;
+}}
+.cat-bkn-topbar {{
+    background: #ffffff; border: 1.5px solid #cbd5e1; border-top: 5px solid #0b3b60;
+    border-radius: 14px; padding: 14px 18px; margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+}}
+.cat-soal-card {{
+    background: #ffffff; border: 1.5px solid #cbd5e1; border-left: 5px solid #0b3b60;
+    border-radius: 14px; padding: 20px 22px; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+    margin-bottom: 10px;
+}}
+.cat-nav-box {{
+    background: #f8fafc; border: 1.5px solid #cbd5e1; border-top: 4px solid #0b3b60;
+    border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
+}}
+.diagnosa-box {{
+    background: #eff6ff; border-left: 5px solid #1d4ed8; padding: 14px 18px;
+    border-radius: 10px; color: #1e3a8a; font-weight: 500; margin: 10px 0;
+}}
+div[data-baseweb="tab-list"] {{
+    gap: 8px; background: #f1f5f9; padding: 6px; border-radius: 12px;
+}}
+button[data-baseweb="tab"] {{
+    border-radius: 9px !important; font-weight: 700 !important; padding: 8px 14px !important;
+}}
+</style>
+""", unsafe_allow_html=True)
+
+if not is_admin_portal:  # Banner utama Portal User Umum dengan desain profesional & proporsional
+    st.markdown("""
+    <div class="bkn-banner">
+        <div class="bkn-banner-grid">
+            <div style="flex: 1; min-width: 280px;">
+                <div class="bkn-badge-pill">
+                    <span>●</span> SISTEM &amp; ANALITIK AKADEMIK • STANDAR RESMI CAT BKN
+                </div>
+                <div class="bkn-main-title">
+                    🏛️ SAHABAT TRY OUT CPNS (SKD) ONLINE
+                </div>
+                <div class="bkn-sub-info">
+                    <span class="bkn-chip">📋 <b>110 Butir Soal</b> (30 TWK • 35 TIU • 45 TKP)</span>
+                    <span class="bkn-chip">⏱️ <b>100 Menit</b> (Umum) &amp; <b>130 Menit</b> (Disabilitas Netra)</span>
+                </div>
+            </div>
+            <div class="bkn-emblem-card">
+                <div style="font-size:11px; color:#fde047; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">Passing Grade BKN</div>
+                <div style="font-size:14px; font-weight:800; color:#ffffff; margin-top:4px;">TWK 65 • TIU 80 • TKP 166</div>
+                <div style="font-size:11px; color:#cbd5e1; margin-top:3px;">Skor Maksimal: 550 Poin</div>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+else:  # Banner khusus Workspace Admin & Operator (diakses eksklusif melalui /?portal=admin)
+    st.markdown("""
+    <div class="admin-banner">
+        <div class="bkn-banner-grid">
+            <div style="flex: 1; min-width: 280px;">
+                <div class="admin-badge-pill">
+                    <span>●</span> WORKSPACE PENGELOLA &amp; OPERATOR SISTEM
+                </div>
+                <div class="admin-main-title">
+                    🔐 Panel Pengelolaan Khusus Admin &amp; Operator
+                </div>
+                <div class="bkn-sub-info">
+                    <span class="admin-chip">📚 <b>Bank Soal SKD</b> (Bobot TKP 1–5)</span>
+                    <span class="admin-chip">👥 <b>Verifikasi Peserta</b></span>
+                    <span class="admin-chip">📧 <b>Notifikasi Email</b> &amp; 📢 <b>Pengumuman</b></span>
+                </div>
+            </div>
+            <div class="admin-status-card">
+                <div style="font-size:11px; color:#7dd3fc; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">Otorisasi Sistem</div>
+                <div style="font-size:14px; font-weight:800; color:#ffffff; margin-top:4px;">Mode Administrator</div>
+                <div style="font-size:11px; color:#94a3b8; margin-top:3px;">SAHABAT CPNS • CAT BKN</div>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+if not is_admin_portal:  # Portal User Umum hanya menampilkan 4 Tab Peserta
+    tabs = st.tabs([
+        "📝 1. Registrasi & Login Peserta",
+        "🖥️ 2. Ruang Ujian CAT BKN",
+        "🏆 3. Peringkat & Analisis User",
+        "📢 4. Pengumuman & Materi Ajar"
+    ])
+else:  # Workspace Pengelola menampilkan 5 Tab Lengkap termasuk Panel Admin & Operator
+    tabs = st.tabs([
+        "📝 1. Registrasi & Login Peserta",
+        "🖥️ 2. Ruang Ujian CAT BKN",
+        "🏆 3. Peringkat & Analisis User",
+        "📢 4. Pengumuman & Materi Ajar",
+        "🔐 5. Panel Khusus Admin & Operator"
+    ])
+
+if st.session_state.get("auto_ke_ruang_ujian", False):  # Pengalihan otomatis (auto-redirect) ke Tab 2 Ruang Ujian CAT BKN
+    st.session_state["auto_ke_ruang_ujian"] = False  # Reset flag auto-redirect
+    st.components.v1.html("""
+    <script>
+    setTimeout(function() {
+        const tabBtns = window.parent.document.querySelectorAll('button[data-baseweb="tab"]');
+        if (tabBtns && tabBtns.length > 1) { tabBtns[1].click(); }
+    }, 20);
+    </script>
+    """, height=0)
+
+with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
+    col_reg, col_log = st.columns([1.25, 1.0], gap="large")  # Tata letak dua kolom sejajar
+    with col_reg:  # Kolom kiri formulir pendaftaran
+        st.subheader("📋 Pendaftaran Peserta Try Out CPNS (SKD)")
+        st.caption("Demi kenyamanan dan privasi, pendaftaran tidak memerlukan NIK 16 digit. Gunakan alamat email aktif Anda untuk masuk ke ruang ujian.")
+        with st.form("form_registrasi_peserta", clear_on_submit=False):  # Formulir pendaftaran akun
+            nama_in = st.text_input("Nama Lengkap & Gelar *", placeholder="Contoh: Andi Pratama, S.Kom.")
+            email_in = st.text_input("Alamat Email Aktif (Untuk Login Ruang Ujian) *", placeholder="nama@email.com")
+            hp_in = st.text_input("Nomor WhatsApp Aktif *", placeholder="0812xxxxxxxx")
+            instansi_in = st.text_input("Instansi Tujuan CPNS", value="Kementerian / Lembaga Pusat")
+            kat_pelamar_in = st.selectbox(  # Pilihan kategori pelamar sesuai durasi resmi BKN
+                "Kategori Pelamar (Aturan Durasi Resmi CAT BKN) *",
+                ["Umum (100 Menit)", "Disabilitas Sensorik Netra (130 Menit)"]
+            )
+            pilihan_paket_labels = {v["Label"]: k for k, v in KONFIG_PAKET.items()}  # Peta label ke kode paket
+            paket_lbl_in = st.selectbox("Pilih Paket Simulasi Try Out *", list(pilihan_paket_labels.keys()))
+            kode_paket_in = pilihan_paket_labels[paket_lbl_in]  # Kode paket terpilih
+
+            if KONFIG_PAKET[kode_paket_in]["Tier"] == "Berbayar":  # Informasi pembayaran jika memilih paket 110 soal
+                st.info("💳 **Info Paket Berbayar (110 Soal — Rp 20.000):** Transfer ke **Bank BRI 564201025614536 a.n. IDI HERMANSYAH**. Akun langsung tercatat dan menunggu aktivasi Admin.")
+
+            submit_reg = st.form_submit_button("✅ Daftar Sekarang", use_container_width=True, type="primary")  # Tombol daftar
+            if submit_reg:  # Proses pendaftaran saat tombol ditekan
+                if not nama_in.strip() or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_in.strip()):  # Validasi nama & email
+                    st.error("Mohon isi Nama Lengkap dan format Alamat Email yang valid.")
+                else:  # Data masukan valid
+                    df_u = muat_csv_aman(FILE_USERS, ["User_ID", "Nama", "Email", "No_HP", "Instansi_Tujuan", "Kategori_Pelamar", "Durasi_Menit", "Tier_Akun", "Paket_Aktif", "Status_Verifikasi", "Waktu_Daftar"])
+                    email_clean = email_in.strip().lower()  # Normalisasi huruf kecil email
+                    if email_clean in df_u["Email"].astype(str).str.lower().values:  # Cek duplikasi email
+                        st.warning("Alamat email ini sudah terdaftar. Silakan langsung masuk melalui kolom Login di sebelah kanan.")
+                    else:  # Simpan pendaftar baru
+                        tier_acc = KONFIG_PAKET[kode_paket_in]["Tier"]  # Tier paket
+                        status_ver = "Terverifikasi" if tier_acc == "Gratis" else "Menunggu Verifikasi"  # Aktivasi langsung untuk akun gratis
+                        durasi_m = 130 if "130" in kat_pelamar_in else 100  # Durasi 100 atau 130 menit
+                        user_baru = {  # Kamus profil peserta baru
+                            "User_ID": f"USR-{len(df_u)+1:03d}",
+                            "Nama": nama_in.strip(),
+                            "Email": email_clean,
+                            "No_HP": hp_in.strip(),
+                            "Instansi_Tujuan": instansi_in.strip() or "Umum",
+                            "Kategori_Pelamar": kat_pelamar_in,
+                            "Durasi_Menit": durasi_m,
+                            "Tier_Akun": tier_acc,
+                            "Paket_Aktif": kode_paket_in,
+                            "Status_Verifikasi": status_ver,
+                            "Waktu_Daftar": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        }
+                        pd.concat([df_u, pd.DataFrame([user_baru])], ignore_index=True).to_csv(FILE_USERS, index=False)  # Simpan ke CSV
+                        kirim_notifikasi_pendaftaran(nama_in.strip(), email_clean, hp_in.strip(), kat_pelamar_in, kode_paket_in)  # Kirim notifikasi ke Admin
+                        if tier_acc == "Gratis":  # Akun gratis langsung masuk Ruang Ujian
+                            st.session_state["user_aktif"] = user_baru  # Set sesi aktif
+                            st.session_state["auto_ke_ruang_ujian"] = True  # Aktifkan perpindahan otomatis ke Tab 2
+                            st.success("Pendaftaran akun gratis berhasil! Mengalihkan otomatis ke Ruang Ujian CAT BKN...")
+                            st.rerun()  # Muat ulang untuk pindah tab
+                        else:  # Akun berbayar menunggu verifikasi pembayaran
+                            st.success(f"Pendaftaran Paket Berbayar berhasil! Notifikasi telah dikirim ke Admin ({ADMIN_EMAIL_UTAMA}) untuk aktivasi akun.")
+
+    with col_log:  # Kolom kanan formulir masuk ruang ujian
+        st.subheader("🔑 Masuk Ruang Ujian CAT BKN")
+        st.caption("Masukkan alamat email terdaftar Anda untuk langsung memasuki Ruang Ujian CAT BKN.")
+        with st.form("form_login_peserta"):  # Formulir login peserta
+            email_login = st.text_input("Alamat Email Terdaftar", placeholder="Contoh: andi.pratama@gmail.com")
+            btn_masuk = st.form_submit_button("🚀 Masuk sebagai Peserta", use_container_width=True, type="primary")  # Tombol masuk
+            if btn_masuk:  # Proses login saat tombol ditekan
+                df_u = muat_csv_aman(FILE_USERS, ["User_ID", "Nama", "Email", "No_HP", "Instansi_Tujuan", "Kategori_Pelamar", "Durasi_Menit", "Tier_Akun", "Paket_Aktif", "Status_Verifikasi", "Waktu_Daftar"])
+                cocok = df_u[df_u["Email"].astype(str).str.lower() == email_login.strip().lower()]  # Cari kecocokan email
+                if len(cocok) == 0:  # Email belum terdaftar
+                    st.error("Alamat email belum terdaftar. Silakan lakukan pendaftaran pada formulir di samping.")
+                else:  # Email ditemukan
+                    rec = cocok.iloc[0].to_dict()  # Ambil profil peserta
+                    if rec["Status_Verifikasi"] != "Terverifikasi":  # Cek status verifikasi akun berbayar
+                        st.warning("Akun Paket Berbayar Anda sedang menunggu verifikasi pembayaran oleh Admin.")
+                    else:  # Berhasil login -> otomatis pindah ke Tab 2 Ruang Ujian CAT BKN
+                        st.session_state["user_aktif"] = rec  # Simpan sesi aktif
+                        st.session_state["ujian_sedang_berjalan"] = False  # Siapkan layar persiapan CAT BKN
+                        st.session_state["auto_ke_ruang_ujian"] = True  # Picu pengalihan otomatis ke Tab 2
+                        st.success(f"Selamat datang, {rec['Nama']}! Mengalihkan ke Ruang Ujian CAT BKN...")
+                        st.rerun()  # Render ulang aplikasi untuk membuka Tab 2
+
+        if st.session_state["user_aktif"] is not None:  # Informasi sesi peserta yang sedang login
+            u_now = st.session_state["user_aktif"]
+            st.success(f"**Sesi Aktif:** {u_now['Nama']} ({samarkan_email(u_now['Email'])}) • {u_now['Kategori_Pelamar']}")
+            if st.button("🚪 Keluar Sesi Peserta", use_container_width=True):  # Tombol logout peserta
+                st.session_state["user_aktif"] = None
+                st.session_state["ujian_sedang_berjalan"] = False
+                st.rerun()
+
+with tabs[1]:  # TAB 2: RUANG UJIAN CAT BKN & HASIL EVALUASI PRESISI
+    user_now = st.session_state["user_aktif"]  # Ambil profil peserta yang sedang aktif
+    if user_now is None:  # Jika belum login
+        st.warning("Silakan login menggunakan **Alamat Email Terdaftar** pada **Tab 1. Registrasi & Login Peserta** untuk mengakses Ruang Ujian CAT BKN.")
+    else:  # Peserta sudah terautentikasi
+        df_bank = muat_csv_aman(FILE_SOAL, ["Kode_Soal", "Subtes", "Topik", "Tingkat_Kesulitan", "Pertanyaan", "Opsi_A", "Opsi_B", "Opsi_C", "Opsi_D", "Opsi_E", "Kunci_Jawaban", "Skor_A", "Skor_B", "Skor_C", "Skor_D", "Skor_E", "Skor_Opsi_JSON", "Pembahasan", "Gambar_Path"])
+        if not st.session_state["ujian_sedang_berjalan"]:  # Layar persiapan sebelum menekan Mulai Ujian
+            st.markdown(f"""
+            <div class="cat-bkn-topbar">
+                <div style="font-size:16px; font-weight:800; color:#0b3b60;">🖥️ PERSIAPAN UJIAN COMPUTER ASSISTED TEST (CAT) — BKN</div>
+                <div style="font-size:13px; color:#334155; margin-top:4px;">
+                    Peserta: <b>{user_now['Nama']}</b> | Kategori: <b>{user_now['Kategori_Pelamar']}</b> | Status Akun: <b>{user_now['Tier_Akun']}</b>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            paket_tersedia = {  # Menyaring paket sesuai hak akses akun Gratis (4 pilihan) vs Berbayar (10 pilihan)
+                v["Label"]: k for k, v in KONFIG_PAKET.items()
+                if (user_now["Tier_Akun"] == "Berbayar") or (v["Tier"] == "Gratis")
+            }
+            pilih_mode_lbl = st.selectbox("Pilih Paket Simulasi yang Akan Dikerjakan:", list(paket_tersedia.keys()))
+            kode_pkt_mulai = paket_tersedia[pilih_mode_lbl]  # Kode paket dipilih
+            info_pkt = KONFIG_PAKET[kode_pkt_mulai]  # Detail paket
+            durasi_menit_aktif = int(user_now.get("Durasi_Menit", 100)) if info_pkt["Total_Soal"] == 110 else 15  # 100/130 menit untuk paket 110 soal
+
+            c_m1, c_m2, c_m3, c_m4 = st.columns(4)  # 4 kartu metrik kesiapan CAT BKN
+            c_m1.metric("Total Butir Soal", f"{info_pkt['Total_Soal']} Soal")
+            c_m2.metric("Komposisi SKD", f"{info_pkt['Komposisi']['TWK']} TWK • {info_pkt['Komposisi']['TIU']} TIU • {info_pkt['Komposisi']['TKP']} TKP")
+            c_m3.metric("Durasi Resmi CAT", f"{durasi_menit_aktif} Menit")
+            c_m4.metric("Passing Grade BKN", "TWK 65 • TIU 80 • TKP 166")
+
+            if st.button("▶️ MULAI UJIAN CAT BKN SEKARANG", type="primary", use_container_width=True):  # Tombol mulai ujian
+                soal_siap = acak_soal_unik(df_bank, user_now["Email"], kode_pkt_mulai, sesi=random.randint(1, 999))  # Acak soal unik
+                st.session_state["soal_ujian_aktif"] = soal_siap  # Simpan daftar soal sesi
+                st.session_state["paket_sedang_dikerjakan"] = kode_pkt_mulai  # Simpan kode paket
+                st.session_state["jawaban_ujian"] = {}  # Kosongkan jawaban sesi baru
+                st.session_state["nomor_soal_aktif"] = 1  # Mulai dari soal nomor 1
+                st.session_state["waktu_mulai_ujian"] = datetime.now()  # Catat waktu mulai
+                st.session_state["durasi_ujian_detik"] = durasi_menit_aktif * 60  # Set total detik ujian
+                st.session_state["ujian_sedang_berjalan"] = True  # Aktifkan mode ruang ujian
+                st.rerun()  # Render ruang ujian aktif
+
+            if st.session_state["hasil_ujian_terakhir"] is not None:  # Tampilkan hasil evaluasi & 4 grafik profesional pasca-ujian
+                res = st.session_state["hasil_ujian_terakhir"]
+                st.markdown("---")
+                st.subheader("📊 Hasil Evaluasi CAT BKN & Diagnosa Akademik Presisi")
+                st.markdown(f"<div class='diagnosa-box'>🩺 <b>Diagnosa Akademik Presisi:</b> {res['Diagnosa']}</div>", unsafe_allow_html=True)
+
+                k1, k2, k3, k4, k5 = st.columns(5)  # 5 kartu skor hasil
+                k1.metric("Skor TWK (PG 65)", f"{res['TWK']}")
+                k2.metric("Skor TIU (PG 80)", f"{res['TIU']}")
+                k3.metric("Skor TKP (PG 166)", f"{res['TKP']}")
+                k4.metric("Skor Total SKD", f"{res['Total']} / {res['Maks']}")
+                k5.metric("Status Kelulusan", "LULUS PG" if "LULUS" in res["Status"] else "BELUM LULUS")
+
+                fig_res, ax_r = plt.subplots(2, 2, figsize=(11.5, 7.2), dpi=95)  # Kanvas 4 grafik profesional pasca-ujian
+                fig_res.patch.set_facecolor("#ffffff")
+
+                subs = ["TWK", "TIU", "TKP"]  # Grafik 1: Skor Subtes vs Passing Grade BKN
+                vals_s = [res["TWK"], res["TIU"], res["TKP"]]
+                pg_s = [65, 80, 166]
+                xr = np.arange(3)
+                b_u = ax_r[0, 0].bar(xr - 0.17, vals_s, width=0.34, label="Skor Anda", color="#0b3b60")
+                b_p = ax_r[0, 0].bar(xr + 0.17, pg_s, width=0.34, label="Passing Grade BKN", color="#dc2626")
+                for b in b_u:
+                    ax_r[0, 0].text(b.get_x() + b.get_width()/2, b.get_height() + 3, f"{int(b.get_height())}", ha="center", fontweight="bold", fontsize=9)
+                for b in b_p:
+                    ax_r[0, 0].text(b.get_x() + b.get_width()/2, b.get_height() + 3, f"{int(b.get_height())}", ha="center", fontweight="bold", fontsize=9, color="#b91c1c")
+                ax_r[0, 0].set_xticks(xr)
+                ax_r[0, 0].set_xticklabels(subs)
+                ax_r[0, 0].set_ylim(0, 245)
+                ax_r[0, 0].set_title("1. Perbandingan Skor Subtes vs Passing Grade BKN", fontweight="bold", color="#0b3b60")
+                ax_r[0, 0].legend()
+                ax_r[0, 0].spines["top"].set_visible(False)
+                ax_r[0, 0].spines["right"].set_visible(False)
+
+                poin_counts = res["DF_Detail"]["Poin"].value_counts().reindex([0, 1, 2, 3, 4, 5], fill_value=0)  # Grafik 2: Distribusi poin 0-5
+                b_pt = ax_r[0, 1].bar([f"{i} Poin" for i in poin_counts.index], poin_counts.values,
+                                      color=["#dc2626", "#f97316", "#eab308", "#38bdf8", "#0284c7", "#16a34a"], width=0.55)
+                for b in b_pt:
+                    hv = int(b.get_height())
+                    ax_r[0, 1].text(b.get_x() + b.get_width()/2, hv + 0.3, f"{hv}", ha="center", fontweight="bold", fontsize=9)
+                ax_r[0, 1].set_ylim(0, max(poin_counts.values) + 4)
+                ax_r[0, 1].set_title("2. Sebaran Kualitas Poin Jawaban (Skala 0 - 5)", fontweight="bold", color="#0b3b60")
+                ax_r[0, 1].spines["top"].set_visible(False)
+                ax_r[0, 1].spines["right"].set_visible(False)
+
+                df_tp_plot = res["DF_Topik"]  # Grafik 3: Penguasaan per topik kompetensi
+                cols_tp = ["#dc2626" if p < 55 else ("#d97706" if p < 70 else "#16a34a") for p in df_tp_plot["Persen"]]
+                b_tp = ax_r[1, 0].barh(df_tp_plot["Topik"], df_tp_plot["Persen"], color=cols_tp, height=0.58)
+                for b in b_tp:
+                    wv = b.get_width()
+                    ax_r[1, 0].text(wv + 1.2, b.get_y() + b.get_height()/2, f"{wv:.1f}%", va="center", fontsize=8.5, fontweight="bold")
+                ax_r[1, 0].set_xlim(0, 114)
+                ax_r[1, 0].set_title("3. Peta Penguasaan per Topik Kompetensi (%)", fontweight="bold", color="#0b3b60")
+                ax_r[1, 0].spines["top"].set_visible(False)
+                ax_r[1, 0].spines["right"].set_visible(False)
+
+                jml_opt = (res["DF_Detail"]["Poin"] == 5).sum()  # Grafik 4: Proporsi efektivitas jawaban
+                jml_par = ((res["DF_Detail"]["Poin"] > 0) & (res["DF_Detail"]["Poin"] < 5)).sum()
+                jml_nol = (res["DF_Detail"]["Poin"] == 0).sum()
+                ax_r[1, 1].pie([jml_opt, jml_par, jml_nol],
+                               labels=[f"Optimal 5 Poin ({jml_opt})", f"Parsial TKP 1-4 ({jml_par})", f"Salah/Kosong 0 ({jml_nol})"],
+                               autopct="%1.1f%%", startangle=140, colors=["#16a34a", "#0284c7", "#dc2626"],
+                               wedgeprops={"edgecolor": "white", "linewidth": 2})
+                ax_r[1, 1].set_title("4. Proporsi Efektivitas Jawaban Peserta", fontweight="bold", color="#0b3b60")
+
+                plt.tight_layout()
+                st.pyplot(fig_res)
+                plt.close(fig_res)
+
+                with st.expander("📖 Lihat Pembahasan & Kunci Jawaban Lengkap Per Butir Soal"):  # Tabel pembahasan lengkap
+                    st.dataframe(res["DF_Detail"], use_container_width=True, hide_index=True)
+
+        else:  # Layar Ruang Ujian CAT BKN Aktif
+            soal_list = st.session_state["soal_ujian_aktif"]
+            total_s = len(soal_list)
+            no_aktif = st.session_state["nomor_soal_aktif"]
+            soal_kini = soal_list[no_aktif - 1]
+
+            sudah_dijawab = len(st.session_state["jawaban_ujian"])
+            belum_dijawab = total_s - sudah_dijawab
+            berjalan_detik = int((datetime.now() - st.session_state["waktu_mulai_ujian"]).total_seconds())
+            sisa_detik = max(0, st.session_state["durasi_ujian_detik"] - berjalan_detik)
+            jam_s, sisa_m = divmod(sisa_detik, 3600)
+            menit_s, detik_s = divmod(sisa_m, 60)
+
+            jml_twk = sum(1 for x in soal_list if x["Subtes"] == "TWK")
+            jml_tiu = sum(1 for x in soal_list if x["Subtes"] == "TIU")
+            jml_tkp = sum(1 for x in soal_list if x["Subtes"] == "TKP")
+
+            st.markdown(f"""
+            <div class="cat-bkn-topbar">
+                <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; align-items:center;">
+                    <div>
+                        <span style="background:#0b3b60; color:#fde047; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:800; letter-spacing:0.6px;">CAT BKN — SELEKSI KOMPETENSI DASAR</span>
+                        <span style="font-weight:800; font-size:16.5px; color:#0f172a; margin-left:8px;">{user_now['Nama']}</span>
+                        <div style="font-size:12.5px; color:#475569; margin-top:5px;">
+                            Subtes Aktif: <b>{soal_kini['Subtes']}</b> ({soal_kini['Topik']}) • Ambang Batas Resmi BKN: <b>TWK 65 | TIU 80 | TKP 166</b>
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <div style="background:#f1f5f9; border:1px solid #cbd5e1; padding:6px 13px; border-radius:9px; text-align:center;">
+                            <div style="font-size:11px; color:#475569; font-weight:600;">Jumlah Soal</div>
+                            <div style="font-size:17px; font-weight:800; color:#0f172a;">{total_s}</div>
+                        </div>
+                        <div style="background:#dcfce7; border:1px solid #86efac; padding:6px 13px; border-radius:9px; text-align:center;">
+                            <div style="font-size:11px; color:#166534; font-weight:600;">Sudah Dijawab</div>
+                            <div style="font-size:17px; font-weight:800; color:#15803d;">{sudah_dijawab}</div>
+                        </div>
+                        <div style="background:#fee2e2; border:1px solid #fca5a5; padding:6px 13px; border-radius:9px; text-align:center;">
+                            <div style="font-size:11px; color:#991b1b; font-weight:600;">Belum Dijawab</div>
+                            <div style="font-size:17px; font-weight:800; color:#dc2626;">{belum_dijawab}</div>
+                        </div>
+                        <div style="background:#0b3b60; color:white; padding:6px 15px; border-radius:9px; text-align:center;">
+                            <div style="font-size:11px; color:#fde047; font-weight:600;">Sisa Waktu</div>
+                            <div style="font-size:17px; font-weight:800; font-variant-numeric:tabular-nums;">{jam_s:02d}:{menit_s:02d}:{detik_s:02d}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            col_soal, col_nav = st.columns([2.35, 1.0], gap="medium")  # Layout kiri kartu soal & kanan papan nomor CAT BKN
+            with col_soal:  # Kolom kiri: Kartu pertanyaan & pilihan jawaban A-E
+                st.markdown(f"""
+                <div class="cat-soal-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:6px;">
+                        <span style="background:#0b3b60; color:white; padding:4px 11px; border-radius:6px; font-size:12px; font-weight:700;">
+                            Soal No. {no_aktif} dari {total_s} • {soal_kini['Subtes']} ({soal_kini['Tingkat_Kesulitan']})
+                        </span>
+                        <span style="background:#f1f5f9; color:#334155; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600;">
+                            Topik: {soal_kini['Topik']}
+                        </span>
+                    </div>
+                    <div style="font-size:15.5px; line-height:1.65; color:#0f172a; font-weight:500;">
+                        {soal_kini['Pertanyaan']}
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                opsi_labels = [f"{hrf}. {soal_kini['Opsi_Tampil'][hrf]}" for hrf in ["A", "B", "C", "D", "E"]]
+                jwb_tersimpan = st.session_state["jawaban_ujian"].get(no_aktif, None)
+                idx_radio = ["A", "B", "C", "D", "E"].index(jwb_tersimpan) if jwb_tersimpan in ["A", "B", "C", "D", "E"] else None
+                pilihan_radio = st.radio(
+                    "Pilih salah satu jawaban yang paling tepat:",
+                    opsi_labels,
+                    index=idx_radio,
+                    key=f"radio_bkn_{no_aktif}"
+                )
+
+                btn_c1, btn_c2, btn_c3 = st.columns([1.35, 1.15, 1.0])  # Tombol standar resmi CAT BKN
+                if btn_c1.button("💾 Simpan dan Lanjutkan", type="primary", use_container_width=True):
+                    if pilihan_radio:
+                        st.session_state["jawaban_ujian"][no_aktif] = pilihan_radio[0]
+                    if no_aktif < total_s:
+                        st.session_state["nomor_soal_aktif"] = no_aktif + 1
+                    st.rerun()
+
+                if btn_c2.button("⏭️ Lewatkan Soal Ini", use_container_width=True):
+                    if no_aktif < total_s:
+                        st.session_state["nomor_soal_aktif"] = no_aktif + 1
+                    st.rerun()
+
+                if btn_c3.button("🏁 Selesai Ujian", use_container_width=True):
+                    durasi_real = max(1, int((datetime.now() - st.session_state["waktu_mulai_ujian"]).total_seconds()))
+                    hasil_eval = evaluasi_ujian_bkn(soal_list, st.session_state["jawaban_ujian"], durasi_real)
+                    st.session_state["hasil_ujian_terakhir"] = hasil_eval
+                    st.session_state["ujian_sedang_berjalan"] = False
+
+                    df_h_old = muat_csv_aman(FILE_HASIL, ["ID_Hasil", "Waktu_Selesai", "Nama", "Email", "Instansi_Tujuan", "Paket_Ujian", "Total_Soal",
+                                                          "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Skor_Maks", "Durasi_Detik", "Status_Kelulusan"])
+                    rekam_baru = pd.DataFrame([{
+                        "ID_Hasil": f"TRY-{len(df_h_old)+1:04d}",
+                        "Waktu_Selesai": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "Nama": user_now["Nama"],
+                        "Email": user_now["Email"],
+                        "Instansi_Tujuan": user_now.get("Instansi_Tujuan", "Umum"),
+                        "Paket_Ujian": st.session_state.get("paket_sedang_dikerjakan", "Paket_SKD"),
+                        "Total_Soal": total_s,
+                        "Skor_TWK": hasil_eval["TWK"],
+                        "Skor_TIU": hasil_eval["TIU"],
+                        "Skor_TKP": hasil_eval["TKP"],
+                        "Skor_Total": hasil_eval["Total"],
+                        "Skor_Maks": hasil_eval["Maks"],
+                        "Durasi_Detik": durasi_real,
+                        "Status_Kelulusan": hasil_eval["Status"]
+                    }])
+                    pd.concat([df_h_old, rekam_baru], ignore_index=True).to_csv(FILE_HASIL, index=False)
+                    st.rerun()
+
+            with col_nav:  # Kolom kanan: Papan Navigasi Nomor Soal CAT BKN (5 kolom per baris)
+                st.markdown(f"""
+                <div class="cat-nav-box">
+                    <div style="font-weight:800; font-size:13.5px; color:#0b3b60; margin-bottom:4px;">🧭 Navigasi Nomor Soal CAT BKN</div>
+                    <div style="font-size:11.5px; color:#475569;">Komposisi: <b>TWK {jml_twk}</b> | <b>TIU {jml_tiu}</b> | <b>TKP {jml_tkp}</b></div>
+                    <div style="font-size:11.5px; margin-top:4px;">🟢 Dijawab &nbsp; 🔴 Belum &nbsp; 🔵 Aktif</div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                for start_idx in range(1, total_s + 1, 5):  # Merender tombol nomor soal 5 kolom per baris
+                    cols_grid = st.columns(5)
+                    for offset in range(5):
+                        n_btn = start_idx + offset
+                        if n_btn <= total_s:
+                            is_curr = (n_btn == no_aktif)
+                            is_ans = (n_btn in st.session_state["jawaban_ujian"])
+                            ikon = "🔵" if is_curr else ("🟢" if is_ans else "🔴")
+                            if cols_grid[offset].button(f"{ikon}{n_btn}", key=f"nav_bkn_{n_btn}", use_container_width=True):
+                                st.session_state["nomor_soal_aktif"] = n_btn
+                                st.rerun()
+
+with tabs[2]:  # TAB 3: KLASEMEN PERINGKAT NASIONAL & ANALITIK USER
+    st.subheader("🏆 Klasemen Peringkat Nasional & Analitik Capaian Peserta")
+    df_h_all = muat_csv_aman(FILE_HASIL, ["ID_Hasil", "Waktu_Selesai", "Nama", "Email", "Instansi_Tujuan", "Paket_Ujian", "Total_Soal",
+                                          "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Skor_Maks", "Durasi_Detik", "Status_Kelulusan"])
+    if len(df_h_all) == 0:
+        st.info("Belum ada riwayat pengerjaan ujian yang tercatat.")
+    else:
+        filter_paket_rank = st.selectbox("Filter Kategori Paket Ujian:", ["Semua Paket (110 Soal Lengkap)", "Semua Sesi (10 & 110 Soal)"])
+        df_rank = df_h_all[df_h_all["Total_Soal"] == 110].copy() if "110" in filter_paket_rank else df_h_all.copy()
+        df_rank = df_rank.sort_values(by=["Skor_Total", "Skor_TKP", "Skor_TIU"], ascending=False).reset_index(drop=True)
+        df_rank["Peringkat"] = df_rank.index + 1
+        df_rank["Email_Peserta"] = df_rank["Email"].apply(samarkan_email)
+
+        st.dataframe(
+            df_rank[["Peringkat", "Nama", "Email_Peserta", "Instansi_Tujuan", "Total_Soal", "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Status_Kelulusan"]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+with tabs[3]:  # TAB 4: PAPAN PENGUMUMAN RESMI & MATERI AJAR STRATEGIS
+    st.subheader("📢 Papan Pengumuman Resmi & Materi Ajar Strategis")
+    df_inf = muat_csv_aman(FILE_INFO, ["ID_Info", "Kategori", "Judul", "Konten", "Penulis", "Tanggal"])
+    for _, row_i in df_inf.iterrows():
+        with st.container(border=True):
+            st.markdown(f"**[{row_i['Kategori']}] {row_i['Judul']}**")
+            st.write(row_i["Konten"])
+            st.caption(f"Oleh: {row_i['Penulis']} • Tanggal: {row_i['Tanggal']}")
+
+if is_admin_portal:  # TAB 5: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /?portal=admin)
+    with tabs[4]:
+        if not st.session_state["admin_terautentikasi"]:
+            st.warning("Masukkan Kata Sandi Otorisasi Administrator untuk membuka panel manajemen.")
+            pwd_in = st.text_input("Kata Sandi Admin / Operator", type="password")
+            if st.button("🔓 Masuk Workspace Admin", type="primary"):
+                if pwd_in == KODE_AKSES_ADMIN:
+                    st.session_state["admin_terautentikasi"] = True
+                    st.rerun()
+                else:
+                    st.error("Kata sandi otorisasi tidak valid.")
+        else:
+            st.success("✅ Terautentikasi sebagai Administrator & Operator Sistem.")
+            sub_adm = st.tabs(["📚 Input & Kelola Bank Soal (Bobot TKP 1-5)", "👥 Verifikasi Peserta", "📧 Kotak Masuk Notifikasi", "📢 Kelola Pengumuman"])
+
+            with sub_adm[0]:  # SUB-TAB 1: TEMPLAT SOAL, INPUT SATUAN, PENCARIAN, FILTER, CENTANG, EDIT & HAPUS MASSAL BANK SOAL
+                st.markdown("#### 📥 Download Templat Soal & 📤 Upload Massal Bank Soal (Excel / CSV)")
+                kolom_templat_soal = [  # Struktur kolom standar templat impor/ekspor soal sesuai spesifikasi
+                    "Kategori_Tes", "Tingkat Soal", "Bagian", "Soal",
+                    "Pilihan Jawaban A", "Pilihan Jawaban B", "Pilihan Jawaban C",
+                    "Pilihan Jawaban D", "Pilihan Jawaban E", "Kunci_Jawaban", "Pembahasan"
+                ]
+                df_contoh_tpl = pd.DataFrame([  # Contoh baris templat untuk TWK, TIU, dan TKP
+                    {
+                        "Kategori_Tes": "TWK", "Tingkat Soal": "Sedang", "Bagian": "Nasionalisme & Integritas",
+                        "Soal": "Sikap mengutamakan kepentingan bangsa di atas kepentingan golongan merupakan pengamalan sila ke-...",
+                        "Pilihan Jawaban A": "Sila Ketiga Pancasila", "Pilihan Jawaban B": "Sila Pertama Pancasila",
+                        "Pilihan Jawaban C": "Sila Kedua Pancasila", "Pilihan Jawaban D": "Sila Keempat Pancasila",
+                        "Pilihan Jawaban E": "Sila Kelima Pancasila", "Kunci_Jawaban": "A",
+                        "Pembahasan": "Persatuan Indonesia (Sila ke-3) menempatkan kepentingan bangsa di atas golongan."
+                    },
+                    {
+                        "Kategori_Tes": "TIU", "Tingkat Soal": "HOTS", "Bagian": "Kemampuan Numerik",
+                        "Soal": "Lanjutan deret angka: 3, 6, 12, 24, 48, ...",
+                        "Pilihan Jawaban A": "72", "Pilihan Jawaban B": "96",
+                        "Pilihan Jawaban C": "84", "Pilihan Jawaban D": "60",
+                        "Pilihan Jawaban E": "108", "Kunci_Jawaban": "B",
+                        "Pembahasan": "Setiap suku dikalikan 2 dari suku sebelumnya: 48 x 2 = 96."
+                    },
+                    {
+                        "Kategori_Tes": "TKP", "Tingkat Soal": "Sedang", "Bagian": "Pelayanan Publik",
+                        "Soal": "Warga datang mendekati jam tutup loket dengan dokumen kurang lengkap. Sikap Anda adalah...",
+                        "Pilihan Jawaban A": "Membantu mengarahkan dan memproses berkas dengan ramah hingga tuntas",
+                        "Pilihan Jawaban B": "Meminta warga melengkapi berkas dan kembali besok pagi",
+                        "Pilihan Jawaban C": "Menerima berkas tetapi menunda proses hingga minggu depan",
+                        "Pilihan Jawaban D": "Menolak karena jam layanan loket sudah selesai",
+                        "Pilihan Jawaban E": "Menyarankan warga mencari bantuan di loket lain",
+                        "Kunci_Jawaban": "A (A:5,B:4,C:3,D:1,E:2)",
+                        "Pembahasan": "Pelayanan publik prima mengutamakan solusi cepat dan empati (TKP bobot 1-5; kosong = 0)."
+                    }
+                ], columns=kolom_templat_soal)
+
+                buf_xlsx = BytesIO()  # Membuat buffer memori berkas Excel
+                with pd.ExcelWriter(buf_xlsx, engine="openpyxl") as writer_tpl:  # Menulis templat ke Excel
+                    df_contoh_tpl.to_excel(writer_tpl, sheet_name="Templat_Soal_SKD", index=False)  # Sheet templat utama
+                csv_tpl_bytes = df_contoh_tpl.to_csv(index=False).encode("utf-8-sig")  # Menyiapkan versi CSV UTF-8 BOM
+
+                c_dl1, c_dl2 = st.columns(2)  # Dua tombol unduhan templat Excel & CSV
+                c_dl1.download_button(
+                    label="⬇️ Download Templat Soal (.xlsx)",
+                    data=buf_xlsx.getvalue(),
+                    file_name="Templat_Soal_CPNS_SKD_BKN.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
+                c_dl2.download_button(
+                    label="⬇️ Download Templat Soal (.csv)",
+                    data=csv_tpl_bytes,
+                    file_name="Templat_Soal_CPNS_SKD_BKN.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
+
+                file_upload_tpl = st.file_uploader(  # Widget unggah berkas templat soal (.xlsx atau .csv)
+                    "Upload Berkas Templat Soal (.xlsx atau .csv) sesuai struktur kolom di atas:",
+                    type=["xlsx", "csv"],
+                    key="uploader_templat_soal"
+                )
+                if file_upload_tpl is not None:  # Memproses berkas yang diunggah Admin/Operator
+                    try:
+                        if file_upload_tpl.name.lower().endswith(".xlsx"):  # Membaca format Excel
+                            df_imp = pd.read_excel(file_upload_tpl)
+                        else:  # Membaca format CSV
+                            df_imp = pd.read_csv(file_upload_tpl)
+                        df_imp.columns = [str(c).strip() for c in df_imp.columns]  # Membersihkan spasi nama kolom
+                        kolom_kurang = [k for k in kolom_templat_soal if k not in df_imp.columns]  # Cek kelengkapan 11 kolom
+                        if kolom_kurang:
+                            st.error(f"Format kolom belum sesuai. Kolom yang kurang: {', '.join(kolom_kurang)}")
+                        else:
+                            st.dataframe(df_imp[kolom_templat_soal].head(5), use_container_width=True, hide_index=True)
+                            if st.button("🚀 Impor & Tambahkan Semua Soal ke Bank Soal", type="primary", use_container_width=True):
+                                df_s_old = pd.read_csv(FILE_SOAL)
+                                urutan_awal = len(df_s_old)
+                                baris_impor_list = []
+                                for idx_r, r_in in df_imp.iterrows():
+                                    sub_imp = str(r_in.get("Kategori_Tes", "TWK")).strip().upper()
+                                    if sub_imp not in ["TWK", "TIU", "TKP"]:
+                                        sub_imp = "TWK"
+                                    diff_imp = str(r_in.get("Tingkat Soal", "Sedang")).strip() or "Sedang"
+                                    bagian_imp = str(r_in.get("Bagian", "Umum")).strip() or "Umum"
+                                    soal_imp = str(r_in.get("Soal", "")).strip()
+                                    if not soal_imp or soal_imp.lower() == "nan":
+                                        continue
+                                    kunci_raw = str(r_in.get("Kunci_Jawaban", "A")).strip().upper()
+                                    kunci_huruf = kunci_raw[0] if kunci_raw and kunci_raw[0] in ["A", "B", "C", "D", "E"] else "A"
+
+                                    if sub_imp == "TKP":  # Pembobotan bergradasi 1-5 khusus TKP
+                                        opsi_skr_imp = {"A": 1, "B": 1, "C": 1, "D": 1, "E": 1}
+                                        cocok_bobot = re.findall(r"([A-E])\s*:\s*([1-5])", kunci_raw)
+                                        if cocok_bobot:  # Jika admin menulis format A:5,B:4,C:3,D:2,E:1
+                                            for h_b, n_b in cocok_bobot:
+                                                opsi_skr_imp[h_b] = int(n_b)
+                                            kunci_huruf = max(opsi_skr_imp, key=opsi_skr_imp.get)
+                                        else:  # Distribusi otomatis 5 untuk kunci utama & 4..1 untuk opsi lainnya
+                                            sisa_nilai = [4, 3, 2, 1]
+                                            idx_sisa = 0
+                                            for h_opt in ["A", "B", "C", "D", "E"]:
+                                                if h_opt == kunci_huruf:
+                                                    opsi_skr_imp[h_opt] = 5
+                                                else:
+                                                    opsi_skr_imp[h_opt] = sisa_nilai[idx_sisa]
+                                                    idx_sisa += 1
+                                    else:  # Pembobotan TWK & TIU (Benar = 5, Salah/Kosong = 0)
+                                        opsi_skr_imp = {h_opt: (5 if h_opt == kunci_huruf else 0) for h_opt in ["A", "B", "C", "D", "E"]}
+
+                                    urutan_awal += 1
+                                    baris_impor_list.append({
+                                        "Kode_Soal": f"{sub_imp}-{urutan_awal:03d}",
+                                        "Subtes": sub_imp,
+                                        "Topik": bagian_imp,
+                                        "Tingkat_Kesulitan": diff_imp,
+                                        "Pertanyaan": soal_imp,
+                                        "Opsi_A": str(r_in.get("Pilihan Jawaban A", "")).strip(),
+                                        "Opsi_B": str(r_in.get("Pilihan Jawaban B", "")).strip(),
+                                        "Opsi_C": str(r_in.get("Pilihan Jawaban C", "")).strip(),
+                                        "Opsi_D": str(r_in.get("Pilihan Jawaban D", "")).strip(),
+                                        "Opsi_E": str(r_in.get("Pilihan Jawaban E", "")).strip(),
+                                        "Kunci_Jawaban": kunci_huruf,
+                                        "Skor_A": opsi_skr_imp["A"],
+                                        "Skor_B": opsi_skr_imp["B"],
+                                        "Skor_C": opsi_skr_imp["C"],
+                                        "Skor_D": opsi_skr_imp["D"],
+                                        "Skor_E": opsi_skr_imp["E"],
+                                        "Skor_Opsi_JSON": json.dumps(opsi_skr_imp),
+                                        "Pembahasan": str(r_in.get("Pembahasan", "")).strip(),
+                                        "Gambar_Path": ""
+                                    })
+
+                                if baris_impor_list:
+                                    pd.concat([df_s_old, pd.DataFrame(baris_impor_list)], ignore_index=True).to_csv(FILE_SOAL, index=False)
+                                    st.success(f"Berhasil mengimpor {len(baris_impor_list)} butir soal baru ke Bank Soal SKD!")
+                                    st.rerun()
+                                else:
+                                    st.warning("Tidak ditemukan baris soal valid untuk diimpor.")
+                    except Exception as err_imp:
+                        st.error(f"Gagal memproses berkas templat soal: {err_imp}")
+
+                st.markdown("---")
+                st.markdown("#### ➕ Tambah Butir Soal Baru (Dengan Pengaturan Bobot Skor 1–5 Khusus TKP)")
+                with st.form("form_tambah_soal_admin"):
+                    c_s1, c_s2, c_s3 = st.columns(3)
+                    sub_baru = c_s1.selectbox("Subtes SKD", ["TWK", "TIU", "TKP"])
+                    topik_baru = c_s2.text_input("Topik Kompetensi", value="Pelayanan Publik")
+                    diff_baru = c_s3.selectbox("Tingkat Kesulitan", ["Mudah", "Sedang", "HOTS"])
+                    tanya_baru = st.text_area("Narasi Pertanyaan Soal")
+
+                    st.markdown("**Pilihan Jawaban & Pengaturan Bobot Skor (Aturan BKN: TKP bernilai 1–5, Tidak Menjawab = 0)**")
+                    opsi_txt, opsi_skr = {}, {}
+                    for hrf, def_nil in [("A", 5), ("B", 4), ("C", 3), ("D", 2), ("E", 1)]:
+                        ca, cb = st.columns([3.5, 1.0])
+                        opsi_txt[hrf] = ca.text_input(f"Teks Pilihan {hrf}", key=f"adm_opt_{hrf}")
+                        if sub_baru == "TKP":
+                            opsi_skr[hrf] = cb.selectbox(f"Bobot {hrf} (1–5)", [5, 4, 3, 2, 1], index=[5, 4, 3, 2, 1].index(def_nil), key=f"adm_skr_{hrf}")
+                        else:
+                            opsi_skr[hrf] = cb.selectbox(f"Bobot {hrf} (0 atau 5)", [5, 0], index=(0 if hrf == "A" else 1), key=f"adm_skr_{hrf}")
+
+                    bahas_baru = st.text_area("Pembahasan Kunci Jawaban")
+                    if st.form_submit_button("💾 Simpan Butir Soal ke Bank Soal", type="primary"):
+                        if tanya_baru.strip():
+                            df_s_old = pd.read_csv(FILE_SOAL)
+                            kunci_opt = max(opsi_skr, key=opsi_skr.get)
+                            kode_baru = f"{sub_baru}-{len(df_s_old)+1:03d}"
+                            baris_s = pd.DataFrame([{
+                                "Kode_Soal": kode_baru, "Subtes": sub_baru, "Topik": topik_baru, "Tingkat_Kesulitan": diff_baru,
+                                "Pertanyaan": tanya_baru.strip(),
+                                "Opsi_A": opsi_txt["A"], "Opsi_B": opsi_txt["B"], "Opsi_C": opsi_txt["C"], "Opsi_D": opsi_txt["D"], "Opsi_E": opsi_txt["E"],
+                                "Kunci_Jawaban": kunci_opt,
+                                "Skor_A": opsi_skr["A"], "Skor_B": opsi_skr["B"], "Skor_C": opsi_skr["C"], "Skor_D": opsi_skr["D"], "Skor_E": opsi_skr["E"],
+                                "Skor_Opsi_JSON": json.dumps(opsi_skr), "Pembahasan": bahas_baru.strip(), "Gambar_Path": ""
+                            }])
+                            pd.concat([df_s_old, baris_s], ignore_index=True).to_csv(FILE_SOAL, index=False)
+                            st.success(f"Soal {kode_baru} berhasil disimpan dengan bobot skor {opsi_skr}!")
+                            st.rerun()
+
+                st.markdown("---")
+                st.markdown("#### 🔍 Pencarian, Filter, Centang Massal, Edit & Hapus Bank Soal Tersimpan")
+                df_s_view = pd.read_csv(FILE_SOAL)
+                c_f_s1, c_f_s2, c_f_s3 = st.columns([1.0, 1.0, 2.0])
+                f_sub = c_f_s1.selectbox("Filter Subtes", ["Semua", "TWK", "TIU", "TKP"], key="flt_sub_adm")
+                f_diff = c_f_s2.selectbox("Filter Tingkat Soal", ["Semua", "Mudah", "Sedang", "HOTS"], key="flt_diff_adm")
+                q_cari_soal = c_f_s3.text_input("🔎 Cari Kode, Topik, atau Isi Soal", placeholder="Ketik kata kunci soal...", key="cari_soal_adm")
+
+                if f_sub != "Semua":
+                    df_s_view = df_s_view[df_s_view["Subtes"] == f_sub].copy()
+                if f_diff != "Semua":
+                    df_s_view = df_s_view[df_s_view["Tingkat_Kesulitan"] == f_diff].copy()
+                if q_cari_soal.strip():
+                    kw_s = q_cari_soal.strip().lower()
+                    mask_s = (
+                        df_s_view["Kode_Soal"].astype(str).str.lower().str.contains(kw_s, na=False) |
+                        df_s_view["Topik"].astype(str).str.lower().str.contains(kw_s, na=False) |
+                        df_s_view["Pertanyaan"].astype(str).str.lower().str.contains(kw_s, na=False)
+                    )
+                    df_s_view = df_s_view[mask_s].copy()
+
+                df_s_editor = df_s_view[["Kode_Soal", "Subtes", "Topik", "Tingkat_Kesulitan", "Pertanyaan", "Kunci_Jawaban", "Skor_A", "Skor_B", "Skor_C", "Skor_D", "Skor_E"]].copy()  # Siapkan kolom tampilan editor
+                df_s_editor.insert(0, "Pilih", False)  # Tambahkan kolom kotak centang pada kolom pertama
+
+                edited_soal_df = st.data_editor(  # Tabel interaktif dengan tombol centang per baris soal
+                    df_s_editor,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Pilih": st.column_config.CheckboxColumn("Pilih", help="Centang soal yang ingin dihapus massal", default=False)
+                    },
+                    disabled=["Kode_Soal", "Subtes", "Topik", "Tingkat_Kesulitan", "Pertanyaan", "Kunci_Jawaban", "Skor_A", "Skor_B", "Skor_C", "Skor_D", "Skor_E"],
+                    key="editor_tabel_soal_admin"
+                )
+
+                kode_tercentang = edited_soal_df[edited_soal_df["Pilih"] == True]["Kode_Soal"].tolist()  # Ambil daftar Kode_Soal yang dicentang
+                if st.button(f"🗑️ Hapus Semua Soal yang Tercentang ({len(kode_tercentang)} Terpilih)", type="secondary", use_container_width=True):  # Tombol hapus massal soal tercentang
+                    if not kode_tercentang:
+                        st.warning("Silakan centang minimal satu soal pada kolom 'Pilih' di tabel atas sebelum menghapus.")
+                    else:
+                        df_s_full = pd.read_csv(FILE_SOAL)  # Muat seluruh bank soal
+                        df_s_sisa = df_s_full[~df_s_full["Kode_Soal"].isin(kode_tercentang)].copy()  # Hapus seluruh baris yang tercentang
+                        df_s_sisa.to_csv(FILE_SOAL, index=False)  # Simpan perubahan ke CSV
+                        st.success(f"Berhasil menghapus {len(kode_tercentang)} soal yang tercentang ({', '.join(kode_tercentang[:5])}{'...' if len(kode_tercentang) > 5 else ''})!")
+                        st.rerun()
+
+                st.markdown("#### ✏️ Edit Soal atau Hapus Soal Satuan")
+                df_s_all_edit = pd.read_csv(FILE_SOAL)
+                if len(df_s_all_edit) > 0:
+                    opsi_pilih_edit = [f"{r['Kode_Soal']} | [{r['Subtes']}] {str(r['Pertanyaan'])[:65]}..." for _, r in df_s_all_edit.iterrows()]
+                    pilihan_edit_lbl = st.selectbox("Pilih Butir Soal untuk Diedit / Dihapus:", opsi_pilih_edit, key="sel_edit_soal_adm")
+                    kode_target_edit = pilihan_edit_lbl.split(" | ")[0].strip()
+                    baris_edit = df_s_all_edit[df_s_all_edit["Kode_Soal"] == kode_target_edit].iloc[0]
+
+                    with st.form("form_edit_hapus_soal_satuan"):
+                        ce1, ce2, ce3 = st.columns(3)
+                        sub_ed = ce1.selectbox("Subtes", ["TWK", "TIU", "TKP"], index=["TWK", "TIU", "TKP"].index(str(baris_edit["Subtes"])))
+                        topik_ed = ce2.text_input("Topik / Bagian", value=str(baris_edit["Topik"]))
+                        diff_ed_list = ["Mudah", "Sedang", "HOTS"]
+                        idx_diff_ed = diff_ed_list.index(str(baris_edit["Tingkat_Kesulitan"])) if str(baris_edit["Tingkat_Kesulitan"]) in diff_ed_list else 1
+                        diff_ed = ce3.selectbox("Tingkat Soal", diff_ed_list, index=idx_diff_ed)
+
+                        tanya_ed = st.text_area("Narasi Pertanyaan", value=str(baris_edit["Pertanyaan"]))
+                        opsi_ed_txt, opsi_ed_skr = {}, {}
+                        for hrf in ["A", "B", "C", "D", "E"]:
+                            cea, ceb = st.columns([3.5, 1.0])
+                            opsi_ed_txt[hrf] = cea.text_input(f"Pilihan Jawaban {hrf}", value=str(baris_edit[f"Opsi_{hrf}"]), key=f"ed_opt_{kode_target_edit}_{hrf}")
+                            nilai_lama = int(baris_edit[f"Skor_{hrf}"])
+                            if sub_ed == "TKP":
+                                daftar_bobot_tkp = [5, 4, 3, 2, 1]
+                                idx_b_tkp = daftar_bobot_tkp.index(nilai_lama) if nilai_lama in daftar_bobot_tkp else 4
+                                opsi_ed_skr[hrf] = ceb.selectbox(f"Bobot {hrf} (1–5)", daftar_bobot_tkp, index=idx_b_tkp, key=f"ed_skr_{kode_target_edit}_{hrf}")
+                            else:
+                                opsi_ed_skr[hrf] = ceb.selectbox(f"Bobot {hrf} (0 atau 5)", [5, 0], index=(0 if nilai_lama == 5 else 1), key=f"ed_skr_{kode_target_edit}_{hrf}")
+
+                        bahas_ed = st.text_area("Pembahasan", value=str(baris_edit["Pembahasan"]))
+                        btn_ed_col1, btn_ed_col2 = st.columns(2)
+                        simpan_edit_btn = btn_ed_col1.form_submit_button("💾 Simpan Perubahan Edit Soal", type="primary", use_container_width=True)
+                        hapus_satu_btn = btn_ed_col2.form_submit_button("🗑️ Hapus Soal Ini", use_container_width=True)
+
+                        if simpan_edit_btn:
+                            kunci_baru_ed = max(opsi_ed_skr, key=opsi_ed_skr.get)
+                            idx_loc = df_s_all_edit[df_s_all_edit["Kode_Soal"] == kode_target_edit].index
+                            df_s_all_edit.loc[idx_loc, "Subtes"] = sub_ed
+                            df_s_all_edit.loc[idx_loc, "Topik"] = topik_ed.strip()
+                            df_s_all_edit.loc[idx_loc, "Tingkat_Kesulitan"] = diff_ed
+                            df_s_all_edit.loc[idx_loc, "Pertanyaan"] = tanya_ed.strip()
+                            for hrf in ["A", "B", "C", "D", "E"]:
+                                df_s_all_edit.loc[idx_loc, f"Opsi_{hrf}"] = opsi_ed_txt[hrf].strip()
+                                df_s_all_edit.loc[idx_loc, f"Skor_{hrf}"] = opsi_ed_skr[hrf]
+                            df_s_all_edit.loc[idx_loc, "Kunci_Jawaban"] = kunci_baru_ed
+                            df_s_all_edit.loc[idx_loc, "Skor_Opsi_JSON"] = json.dumps(opsi_ed_skr)
+                            df_s_all_edit.loc[idx_loc, "Pembahasan"] = bahas_ed.strip()
+                            df_s_all_edit.to_csv(FILE_SOAL, index=False)
+                            st.success(f"Perubahan pada soal {kode_target_edit} berhasil disimpan!")
+                            st.rerun()
+
+                        if hapus_satu_btn:
+                            df_s_sisa_satu = df_s_all_edit[df_s_all_edit["Kode_Soal"] != kode_target_edit].copy()
+                            df_s_sisa_satu.to_csv(FILE_SOAL, index=False)
+                            st.success(f"Soal {kode_target_edit} berhasil dihapus dari Bank Soal!")
+                            st.rerun()
+
+            with sub_adm[1]:  # SUB-TAB 2: PENCARIAN, FILTER, CENTANG, EDIT & HAPUS MASSAL PESERTA
+                st.markdown("#### 👥 Pencarian, Filter & Manajemen Tabel Peserta (Centang Massal, Verifikasi, Edit & Hapus)")
+                df_u_adm = pd.read_csv(FILE_USERS)
+                if len(df_u_adm) == 0:
+                    st.info("Belum ada data peserta yang tercatat.")
+                else:
+                    c_fu1, c_fu2, c_fu3 = st.columns([1.0, 1.0, 2.0])
+                    flt_ver_u = c_fu1.selectbox("Filter Status Verifikasi", ["Semua", "Terverifikasi", "Menunggu Verifikasi"], key="flt_ver_u_adm")
+                    flt_tier_u = c_fu2.selectbox("Filter Tier Akun", ["Semua", "Gratis", "Berbayar"], key="flt_tier_u_adm")
+                    q_cari_u = c_fu3.text_input("🔎 Cari ID, Nama, Email, atau Instansi", placeholder="Ketik kata kunci peserta...", key="cari_u_adm")
+
+                    df_u_view = df_u_adm.copy()
+                    if flt_ver_u != "Semua":
+                        df_u_view = df_u_view[df_u_view["Status_Verifikasi"] == flt_ver_u].copy()
+                    if flt_tier_u != "Semua":
+                        df_u_view = df_u_view[df_u_view["Tier_Akun"] == flt_tier_u].copy()
+                    if q_cari_u.strip():
+                        kw_u = q_cari_u.strip().lower()
+                        mask_u = (
+                            df_u_view["User_ID"].astype(str).str.lower().str.contains(kw_u, na=False) |
+                            df_u_view["Nama"].astype(str).str.lower().str.contains(kw_u, na=False) |
+                            df_u_view["Email"].astype(str).str.lower().str.contains(kw_u, na=False) |
+                            df_u_view["Instansi_Tujuan"].astype(str).str.lower().str.contains(kw_u, na=False)
+                        )
+                        df_u_view = df_u_view[mask_u].copy()
+
+                    df_u_editor = df_u_view.copy()  # Menyiapkan salinan tabel peserta terfilter untuk editor
+                    df_u_editor.insert(0, "Pilih", False)  # Menambahkan kolom kotak centang di kolom pertama
+                    edited_user_df = st.data_editor(  # Menampilkan tabel peserta dengan kotak centang
+                        df_u_editor,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Pilih": st.column_config.CheckboxColumn("Pilih", help="Centang peserta yang ingin dihapus massal", default=False)
+                        },
+                        disabled=[c for c in df_u_adm.columns],
+                        key="editor_tabel_peserta_admin"
+                    )
+
+                    uid_tercentang = edited_user_df[edited_user_df["Pilih"] == True]["User_ID"].tolist()  # Mengambil daftar User_ID tercentang
+                    if st.button(f"🗑️ Hapus Semua Peserta yang Tercentang ({len(uid_tercentang)} Terpilih)", type="secondary", use_container_width=True, key="btn_hps_massal_user"):
+                        if not uid_tercentang:
+                            st.warning("Silakan centang minimal satu baris peserta pada kolom 'Pilih' sebelum menghapus.")
+                        else:
+                            df_u_sisa = df_u_adm[~df_u_adm["User_ID"].isin(uid_tercentang)].copy()  # Menghapus baris peserta tercentang
+                            df_u_sisa.to_csv(FILE_USERS, index=False)  # Menyimpan pembaruan ke CSV
+                            st.success(f"Berhasil menghapus {len(uid_tercentang)} data peserta yang tercentang!")
+                            st.rerun()
+
+                    st.markdown("#### ✏️ Edit Data Peserta, Verifikasi Paket, atau Hapus Peserta Satuan")
+                    opsi_pilih_user = [f"{r['User_ID']} | {r['Nama']} ({r['Email']}) — {r['Status_Verifikasi']}" for _, r in df_u_adm.iterrows()]
+                    pilihan_user_lbl = st.selectbox("Pilih Peserta untuk Diedit / Diverifikasi / Dihapus:", opsi_pilih_user, key="sel_edit_user_adm")
+                    uid_target_edit = pilihan_user_lbl.split(" | ")[0].strip()
+                    baris_u_edit = df_u_adm[df_u_adm["User_ID"] == uid_target_edit].iloc[0]
+
+                    with st.form("form_edit_hapus_user_satuan"):
+                        cu1, cu2 = st.columns(2)
+                        nama_u_ed = cu1.text_input("Nama Lengkap Peserta", value=str(baris_u_edit["Nama"]))
+                        email_u_ed = cu2.text_input("Alamat Email", value=str(baris_u_edit["Email"]))
+                        cu3, cu4, cu5 = st.columns(3)
+                        hp_u_ed = cu3.text_input("Nomor WhatsApp", value=str(baris_u_edit["No_HP"]))
+                        inst_u_ed = cu4.text_input("Instansi Tujuan", value=str(baris_u_edit["Instansi_Tujuan"]))
+                        st_ver_list = ["Terverifikasi", "Menunggu Verifikasi"]
+                        idx_ver_u = st_ver_list.index(str(baris_u_edit["Status_Verifikasi"])) if str(baris_u_edit["Status_Verifikasi"]) in st_ver_list else 0
+                        ver_u_ed = cu5.selectbox("Status Verifikasi Akun", st_ver_list, index=idx_ver_u)
+
+                        btn_u_c1, btn_u_c2 = st.columns(2)
+                        simpan_u_btn = btn_u_c1.form_submit_button("💾 Simpan Perubahan Peserta", type="primary", use_container_width=True)
+                        hapus_u_btn = btn_u_c2.form_submit_button("🗑️ Hapus Peserta Ini", use_container_width=True)
+
+                        if simpan_u_btn:
+                            idx_u_loc = df_u_adm[df_u_adm["User_ID"] == uid_target_edit].index
+                            df_u_adm.loc[idx_u_loc, "Nama"] = nama_u_ed.strip()
+                            df_u_adm.loc[idx_u_loc, "Email"] = email_u_ed.strip().lower()
+                            df_u_adm.loc[idx_u_loc, "No_HP"] = hp_u_ed.strip()
+                            df_u_adm.loc[idx_u_loc, "Instansi_Tujuan"] = inst_u_ed.strip()
+                            df_u_adm.loc[idx_u_loc, "Status_Verifikasi"] = ver_u_ed
+                            df_u_adm.to_csv(FILE_USERS, index=False)
+                            st.success(f"Data peserta {uid_target_edit} berhasil diperbarui!")
+                            st.rerun()
+
+                        if hapus_u_btn:
+                            df_u_sisa_satu = df_u_adm[df_u_adm["User_ID"] != uid_target_edit].copy()
+                            df_u_sisa_satu.to_csv(FILE_USERS, index=False)
+                            st.success(f"Peserta {uid_target_edit} berhasil dihapus!")
+                            st.rerun()
+
+            with sub_adm[2]:  # SUB-TAB 3: PENCARIAN, FILTER, CENTANG, EDIT & HAPUS MASSAL NOTIFIKASI EMAIL
+                st.markdown("#### 📧 Pencarian, Filter & Manajemen Kotak Masuk Notifikasi (Centang Massal, Edit & Hapus)")
+                df_ntf_adm = muat_csv_aman(FILE_NOTIF, ["ID_Notif", "Waktu", "Tujuan_Email", "Nama_Peserta", "Email_Peserta", "Kategori_Pelamar", "Paket", "Status_Pengiriman"])
+                if len(df_ntf_adm) == 0:
+                    st.info("Belum ada catatan notifikasi pendaftaran yang masuk.")
+                else:
+                    c_fn1, c_fn2 = st.columns([1.2, 2.3])
+                    opsi_kat_ntf = ["Semua"] + sorted(df_ntf_adm["Kategori_Pelamar"].dropna().unique().tolist())
+                    flt_kat_ntf = c_fn1.selectbox("Filter Kategori Pelamar", opsi_kat_ntf, key="flt_kat_ntf_adm")
+                    q_cari_ntf = c_fn2.text_input("🔎 Cari ID Notif, Nama Peserta, Paket, atau Status", placeholder="Ketik kata kunci notifikasi...", key="cari_ntf_adm")
+
+                    df_ntf_view = df_ntf_adm.copy()
+                    if flt_kat_ntf != "Semua":
+                        df_ntf_view = df_ntf_view[df_ntf_view["Kategori_Pelamar"] == flt_kat_ntf].copy()
+                    if q_cari_ntf.strip():
+                        kw_n = q_cari_ntf.strip().lower()
+                        mask_n = (
+                            df_ntf_view["ID_Notif"].astype(str).str.lower().str.contains(kw_n, na=False) |
+                            df_ntf_view["Nama_Peserta"].astype(str).str.lower().str.contains(kw_n, na=False) |
+                            df_ntf_view["Paket"].astype(str).str.lower().str.contains(kw_n, na=False) |
+                            df_ntf_view["Status_Pengiriman"].astype(str).str.lower().str.contains(kw_n, na=False)
+                        )
+                        df_ntf_view = df_ntf_view[mask_n].copy()
+
+                    df_ntf_editor = df_ntf_view.copy()  # Salinan tabel notifikasi terfilter untuk editor
+                    df_ntf_editor.insert(0, "Pilih", False)  # Menambahkan kolom kotak centang
+                    edited_ntf_df = st.data_editor(  # Tabel notifikasi dengan tombol centang
+                        df_ntf_editor,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Pilih": st.column_config.CheckboxColumn("Pilih", help="Centang notifikasi yang ingin dihapus massal", default=False)
+                        },
+                        disabled=[c for c in df_ntf_adm.columns],
+                        key="editor_tabel_notif_admin"
+                    )
+
+                    ntf_tercentang = edited_ntf_df[edited_ntf_df["Pilih"] == True]["ID_Notif"].tolist()  # Mengambil ID_Notif tercentang
+                    if st.button(f"🗑️ Hapus Semua Notifikasi yang Tercentang ({len(ntf_tercentang)} Terpilih)", type="secondary", use_container_width=True, key="btn_hps_massal_ntf"):
+                        if not ntf_tercentang:
+                            st.warning("Silakan centang minimal satu baris notifikasi pada kolom 'Pilih' sebelum menghapus.")
+                        else:
+                            df_ntf_sisa = df_ntf_adm[~df_ntf_adm["ID_Notif"].isin(ntf_tercentang)].copy()  # Hapus notifikasi tercentang
+                            df_ntf_sisa.to_csv(FILE_NOTIF, index=False)  # Simpan perubahan ke CSV
+                            st.success(f"Berhasil menghapus {len(ntf_tercentang)} log notifikasi yang tercentang!")
+                            st.rerun()
+
+                    st.markdown("#### ✏️ Edit Status Notifikasi atau Hapus Notifikasi Satuan")
+                    opsi_pilih_ntf = [f"{r['ID_Notif']} | {r['Nama_Peserta']} ({r['Paket']}) — {r['Status_Pengiriman']}" for _, r in df_ntf_adm.iterrows()]
+                    pilihan_ntf_lbl = st.selectbox("Pilih Log Notifikasi untuk Diedit / Dihapus:", opsi_pilih_ntf, key="sel_edit_ntf_adm")
+                    id_ntf_target = pilihan_ntf_lbl.split(" | ")[0].strip()
+                    baris_ntf_edit = df_ntf_adm[df_ntf_adm["ID_Notif"] == id_ntf_target].iloc[0]
+
+                    with st.form("form_edit_hapus_ntf_satuan"):
+                        cn1, cn2 = st.columns(2)
+                        nama_ntf_ed = cn1.text_input("Nama Peserta pada Notifikasi", value=str(baris_ntf_edit["Nama_Peserta"]))
+                        status_ntf_ed = cn2.text_input("Status Pengiriman / Tindak Lanjut", value=str(baris_ntf_edit["Status_Pengiriman"]))
+                        btn_n_c1, btn_n_c2 = st.columns(2)
+                        simpan_n_btn = btn_n_c1.form_submit_button("💾 Simpan Perubahan Notifikasi", type="primary", use_container_width=True)
+                        hapus_n_btn = btn_n_c2.form_submit_button("🗑️ Hapus Notifikasi Ini", use_container_width=True)
+
+                        if simpan_n_btn:
+                            idx_n_loc = df_ntf_adm[df_ntf_adm["ID_Notif"] == id_ntf_target].index
+                            df_ntf_adm.loc[idx_n_loc, "Nama_Peserta"] = nama_ntf_ed.strip()
+                            df_ntf_adm.loc[idx_n_loc, "Status_Pengiriman"] = status_ntf_ed.strip()
+                            df_ntf_adm.to_csv(FILE_NOTIF, index=False)
+                            st.success(f"Log notifikasi {id_ntf_target} berhasil diperbarui!")
+                            st.rerun()
+
+                        if hapus_n_btn:
+                            df_ntf_sisa_satu = df_ntf_adm[df_ntf_adm["ID_Notif"] != id_ntf_target].copy()
+                            df_ntf_sisa_satu.to_csv(FILE_NOTIF, index=False)
+                            st.success(f"Log notifikasi {id_ntf_target} berhasil dihapus!")
+                            st.rerun()
+
+            with sub_adm[3]:  # SUB-TAB 4: PENERBITAN, PENCARIAN, FILTER, CENTANG, EDIT & HAPUS MASSAL PENGUMUMAN
+                st.markdown("#### 📢 Terbitkan Pengumuman Resmi / Materi Ajar Baru")
+                with st.form("form_info_baru"):
+                    kat_i = st.selectbox("Kategori", ["Pengumuman Resmi", "Materi Ajar Strategis"])
+                    jdl_i = st.text_input("Judul Informasi")
+                    isi_i = st.text_area("Isi Pengumuman / Materi")
+                    if st.form_submit_button("📢 Terbitkan Sekarang", type="primary"):
+                        if jdl_i.strip():
+                            df_i_old = muat_csv_aman(FILE_INFO, ["ID_Info", "Kategori", "Judul", "Konten", "Penulis", "Tanggal"])
+                            row_i = pd.DataFrame([{
+                                "ID_Info": f"INF-{len(df_i_old)+1:03d}", "Kategori": kat_i, "Judul": jdl_i.strip(),
+                                "Konten": isi_i.strip(), "Penulis": "SAHABAT CPNS", "Tanggal": datetime.now().strftime("%Y-%m-%d")
+                            }])
+                            pd.concat([df_i_old, row_i], ignore_index=True).to_csv(FILE_INFO, index=False)
+                            st.success("Pengumuman berhasil diterbitkan oleh SAHABAT CPNS!")
+                            st.rerun()
+
+                st.markdown("---")
+                st.markdown("#### 📋 Pencarian, Filter & Tabel Pengumuman/Materi (Centang Massal, Edit & Hapus)")
+                df_inf_adm = muat_csv_aman(FILE_INFO, ["ID_Info", "Kategori", "Judul", "Konten", "Penulis", "Tanggal"])
+                if len(df_inf_adm) == 0:
+                    st.info("Belum ada pengumuman atau materi yang tersimpan.")
+                else:
+                    c_fi1, c_fi2 = st.columns([1.2, 2.3])
+                    flt_kat_inf = c_fi1.selectbox("Filter Kategori Informasi", ["Semua", "Pengumuman Resmi", "Materi Ajar Strategis"], key="flt_kat_inf_adm")
+                    q_cari_inf = c_fi2.text_input("🔎 Cari ID, Judul, atau Isi Pengumuman/Materi", placeholder="Ketik kata kunci informasi...", key="cari_inf_adm")
+
+                    df_inf_view = df_inf_adm.copy()
+                    if flt_kat_inf != "Semua":
+                        df_inf_view = df_inf_view[df_inf_view["Kategori"] == flt_kat_inf].copy()
+                    if q_cari_inf.strip():
+                        kw_i = q_cari_inf.strip().lower()
+                        mask_i = (
+                            df_inf_view["ID_Info"].astype(str).str.lower().str.contains(kw_i, na=False) |
+                            df_inf_view["Judul"].astype(str).str.lower().str.contains(kw_i, na=False) |
+                            df_inf_view["Konten"].astype(str).str.lower().str.contains(kw_i, na=False)
+                        )
+                        df_inf_view = df_inf_view[mask_i].copy()
+
+                    df_inf_editor = df_inf_view.copy()  # Salinan tabel pengumuman terfilter untuk editor
+                    df_inf_editor.insert(0, "Pilih", False)  # Tambahkan kolom kotak centang
+                    edited_inf_df = st.data_editor(  # Tabel pengumuman dengan tombol centang
+                        df_inf_editor,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Pilih": st.column_config.CheckboxColumn("Pilih", help="Centang pengumuman yang ingin dihapus massal", default=False)
+                        },
+                        disabled=[c for c in df_inf_adm.columns],
+                        key="editor_tabel_info_admin"
+                    )
+
+                    inf_tercentang = edited_inf_df[edited_inf_df["Pilih"] == True]["ID_Info"].tolist()  # Ambil ID_Info tercentang
+                    if st.button(f"🗑️ Hapus Semua Pengumuman yang Tercentang ({len(inf_tercentang)} Terpilih)", type="secondary", use_container_width=True, key="btn_hps_massal_inf"):
+                        if not inf_tercentang:
+                            st.warning("Silakan centang minimal satu baris pengumuman pada kolom 'Pilih' sebelum menghapus.")
+                        else:
+                            df_inf_sisa = df_inf_adm[~df_inf_adm["ID_Info"].isin(inf_tercentang)].copy()  # Hapus baris tercentang
+                            df_inf_sisa.to_csv(FILE_INFO, index=False)  # Simpan perubahan ke CSV
+                            st.success(f"Berhasil menghapus {len(inf_tercentang)} pengumuman yang tercentang!")
+                            st.rerun()
+
+                    st.markdown("#### ✏️ Edit Pengumuman / Materi atau Hapus Satuan")
+                    opsi_pilih_inf = [f"{r['ID_Info']} | [{r['Kategori']}] {r['Judul']}" for _, r in df_inf_adm.iterrows()]
+                    pilihan_inf_lbl = st.selectbox("Pilih Pengumuman / Materi untuk Diedit / Dihapus:", opsi_pilih_inf, key="sel_edit_inf_adm")
+                    id_inf_target = pilihan_inf_lbl.split(" | ")[0].strip()
+                    baris_inf_edit = df_inf_adm[df_inf_adm["ID_Info"] == id_inf_target].iloc[0]
+
+                    with st.form("form_edit_hapus_inf_satuan"):
+                        ci1, ci2 = st.columns([1.2, 2.5])
+                        kat_i_list = ["Pengumuman Resmi", "Materi Ajar Strategis"]
+                        idx_kat_i = kat_i_list.index(str(baris_inf_edit["Kategori"])) if str(baris_inf_edit["Kategori"]) in kat_i_list else 0
+                        kat_i_ed = ci1.selectbox("Kategori", kat_i_list, index=idx_kat_i)
+                        jdl_i_ed = ci2.text_input("Judul Informasi", value=str(baris_inf_edit["Judul"]))
+                        isi_i_ed = st.text_area("Isi Pengumuman / Materi", value=str(baris_inf_edit["Konten"]))
+
+                        btn_i_c1, btn_i_c2 = st.columns(2)
+                        simpan_i_btn = btn_i_c1.form_submit_button("💾 Simpan Perubahan Pengumuman", type="primary", use_container_width=True)
+                        hapus_i_btn = btn_i_c2.form_submit_button("🗑️ Hapus Pengumuman Ini", use_container_width=True)
+
+                        if simpan_i_btn:
+                            idx_i_loc = df_inf_adm[df_inf_adm["ID_Info"] == id_inf_target].index
+                            df_inf_adm.loc[idx_i_loc, "Kategori"] = kat_i_ed
+                            df_inf_adm.loc[idx_i_loc, "Judul"] = jdl_i_ed.strip()
+                            df_inf_adm.loc[idx_i_loc, "Konten"] = isi_i_ed.strip()
+                            df_inf_adm.to_csv(FILE_INFO, index=False)
+                            st.success(f"Pengumuman {id_inf_target} berhasil diperbarui!")
+                            st.rerun()
+
+                        if hapus_i_btn:
+                            df_inf_sisa_satu = df_inf_adm[df_inf_adm["ID_Info"] != id_inf_target].copy()
+                            df_inf_sisa_satu.to_csv(FILE_INFO, index=False)
+                            st.success(f"Pengumuman {id_inf_target} berhasil dihapus!")
+                            st.rerun()

@@ -1,2 +1,5 @@
-# SAHABAT_TRY_OUT_CPNS
-SISTEM &amp; ANALITIK AKADEMIK: PLATFORM TRY OUT CPNS (SKD) ONLINE BERBASIS STANDAR RESMI COMPUTER ASSISTED TEST (CAT) BKN
+# SAHABAT TRY OUT CPNS (SKD) ONLINE — Standar Resmi CAT BKN
+
+Perintah eksekusi: `streamlit run app.py`
+- Portal Peserta: `/`
+- Workspace Admin & Operator: `/?portal=admin`
