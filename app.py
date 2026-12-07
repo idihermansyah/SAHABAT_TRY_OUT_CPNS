@@ -13,7 +13,7 @@ from io import BytesIO  # Menyediakan buffer memori untuk ekspor unduhan Excel t
 
 import numpy as np  # Mengelola array numerik untuk grafik visualisasi hasil ujian
 import pandas as pd  # Mengelola pembacaan, penyaringan, dan penyimpanan data CSV
-import matplotlib.pyplot as plt  # Merender 4 grafik analisis capaian pasca-ujian
+import matplotlib.pyplot as plt  # Merender grafik analisis dashboard & hasil ujian
 import streamlit as st  # Kerangka kerja utama antarmuka aplikasi web interaktif
 
 st.set_page_config(  # Mengatur konfigurasi halaman web Streamlit pada pemuatan awal
@@ -498,7 +498,7 @@ else:  # Banner khusus Workspace Admin & Operator (diakses eksklusif melalui /?p
                 <div class="admin-main-title">
                     🔐 Panel Pengelolaan Khusus Admin &amp; Operator
                 </div>
-                <div class="bkn-sub-info">
+                <div class="admin-sub-info">
                     <span class="admin-chip">📚 <b>Bank Soal SKD</b> (Bobot TKP 1–5)</span>
                     <span class="admin-chip">👥 <b>Verifikasi Peserta</b></span>
                     <span class="admin-chip">📧 <b>Notifikasi Email</b> &amp; 📢 <b>Pengumuman</b></span>
@@ -513,34 +513,269 @@ else:  # Banner khusus Workspace Admin & Operator (diakses eksklusif melalui /?p
     </div>
     """, unsafe_allow_html=True)
 
-if not is_admin_portal:  # Portal User Umum hanya menampilkan 4 Tab Peserta
+if not is_admin_portal:  # Portal User Umum menampilkan 5 Tab termasuk Dashboard Eksekutif
     tabs = st.tabs([
-        "📝 1. Registrasi & Login Peserta",
-        "🖥️ 2. Ruang Ujian CAT BKN",
-        "🏆 3. Peringkat & Analisis User",
-        "📢 4. Pengumuman & Materi Ajar"
+        "📊 1. Dashboard & Analitik",
+        "📝 2. Registrasi & Login Peserta",
+        "🖥️ 3. Ruang Ujian CAT BKN",
+        "🏆 4. Peringkat & Analisis User",
+        "📢 5. Pengumuman & Materi Ajar"
     ])
-else:  # Workspace Pengelola menampilkan 5 Tab Lengkap termasuk Panel Admin & Operator
+else:  # Workspace Pengelola menampilkan 6 Tab Lengkap termasuk Dashboard & Panel Admin
     tabs = st.tabs([
-        "📝 1. Registrasi & Login Peserta",
-        "🖥️ 2. Ruang Ujian CAT BKN",
-        "🏆 3. Peringkat & Analisis User",
-        "📢 4. Pengumuman & Materi Ajar",
-        "🔐 5. Panel Khusus Admin & Operator"
+        "📊 1. Dashboard & Analitik",
+        "📝 2. Registrasi & Login Peserta",
+        "🖥️ 3. Ruang Ujian CAT BKN",
+        "🏆 4. Peringkat & Analisis User",
+        "📢 5. Pengumuman & Materi Ajar",
+        "🔐 6. Panel Khusus Admin & Operator"
     ])
 
-if st.session_state.get("auto_ke_ruang_ujian", False):  # Pengalihan otomatis (auto-redirect) ke Tab 2 Ruang Ujian CAT BKN
+# Keep-Alive & Anti-Idle Heartbeat: Menjaga sesi WebSocket dan progres ujian selalu aktif 24/7
+@st.fragment(run_every="25s")
+def _heartbeat_keep_alive():
+    st.components.v1.html("""
+    <script>
+    try { fetch('/_stcore/health', { cache: 'no-store' }); } catch (e) {}
+    </script>
+    """, height=0)
+
+_heartbeat_keep_alive()
+
+if st.session_state.get("auto_ke_ruang_ujian", False):  # Pengalihan otomatis (auto-redirect) ke Tab 3 Ruang Ujian CAT BKN
     st.session_state["auto_ke_ruang_ujian"] = False  # Reset flag auto-redirect
     st.components.v1.html("""
     <script>
     setTimeout(function() {
         const tabBtns = window.parent.document.querySelectorAll('button[data-baseweb="tab"]');
-        if (tabBtns && tabBtns.length > 1) { tabBtns[1].click(); }
+        if (tabBtns && tabBtns.length > 2) { tabBtns[2].click(); }
     }, 20);
     </script>
     """, height=0)
 
-with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
+with tabs[0]:  # TAB 1: DASHBOARD EKSEKUTIF & VISUALISASI DATA KOMPREHENSIF
+    st.subheader("📊 Dashboard Eksekutif & Visualisasi Analitik Akademik CAT BKN")
+    st.caption("Pemantauan menyeluruh data User terdaftar, kapasitas Bank Soal SKD, tingkat keberhasilan peserta Try Out, serta analisis perbandingan antar-instansi.")
+
+    df_dash_users = muat_csv_aman(FILE_USERS, ["User_ID", "Nama", "Email", "No_HP", "Instansi_Tujuan", "Kategori_Pelamar", "Durasi_Menit", "Tier_Akun", "Paket_Aktif", "Status_Verifikasi", "Waktu_Daftar"])
+    df_dash_soal = muat_csv_aman(FILE_SOAL, ["Kode_Soal", "Subtes", "Topik", "Tingkat_Kesulitan", "Pertanyaan", "Opsi_A", "Opsi_B", "Opsi_C", "Opsi_D", "Opsi_E", "Kunci_Jawaban", "Skor_A", "Skor_B", "Skor_C", "Skor_D", "Skor_E", "Skor_Opsi_JSON", "Pembahasan", "Gambar_Path"])
+    df_dash_hasil = muat_csv_aman(FILE_HASIL, ["ID_Hasil", "Waktu_Selesai", "Nama", "Email", "Instansi_Tujuan", "Paket_Ujian", "Total_Soal",
+                                               "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Skor_Maks", "Durasi_Detik", "Status_Kelulusan"])
+
+    df_110_dash = df_dash_hasil[df_dash_hasil["Total_Soal"] == 110].copy() if len(df_dash_hasil) > 0 else pd.DataFrame()
+    rerata_skor_110 = df_110_dash["Skor_Total"].mean() if len(df_110_dash) > 0 else 0.0
+    persen_lulus_110 = ((df_110_dash["Status_Kelulusan"] == "LULUS PASSING GRADE BKN").mean() * 100) if len(df_110_dash) > 0 else 0.0
+    skor_tertinggi_110 = int(df_110_dash["Skor_Total"].max()) if len(df_110_dash) > 0 else 0
+    jml_user_gratis = int((df_dash_users["Tier_Akun"] == "Gratis").sum()) if len(df_dash_users) > 0 else 0
+    jml_user_berbayar = int((df_dash_users["Tier_Akun"] == "Berbayar").sum()) if len(df_dash_users) > 0 else 0
+    jml_lulus_all = int((df_dash_hasil["Status_Kelulusan"] == "LULUS PASSING GRADE BKN").sum()) if len(df_dash_hasil) > 0 else 0
+    jml_belum_lulus_all = len(df_dash_hasil) - jml_lulus_all
+
+    kd1, kd2, kd3, kd4, kd5 = st.columns(5)  # 5 Kartu KPI Eksekutif Utama
+    kd1.metric("👥 Total User Terdaftar", f"{len(df_dash_users):,} User", f"{jml_user_gratis} Gratis • {jml_user_berbayar} Berbayar")
+    kd2.metric("📚 Total Jumlah Soal", f"{len(df_dash_soal):,} Butir", "TWK • TIU • TKP")
+    kd3.metric("🎯 Rerata Skor SKD (110 Soal)", f"{rerata_skor_110:.1f} Poin", "Maksimal 550 Poin")
+    kd4.metric("✅ Tingkat Keberhasilan", f"{persen_lulus_110:.1f}%", f"{jml_lulus_all} Lulus • {jml_belum_lulus_all} Belum")
+    kd5.metric("🏆 Skor Tertinggi Nasional", f"{skor_tertinggi_110} Poin", f"{len(df_dash_hasil):,} Total Sesi Ujian")
+
+    st.markdown("#### 📌 Informasi Ringkas User, Jumlah Soal, & Tingkat Keberhasilan Peserta")
+    ci_u, ci_s, ci_k = st.columns(3)  # 3 Kartu Informasi Terstruktur (User, Jumlah Soal, & Keberhasilan)
+    with ci_u:
+        with st.container(border=True):
+            st.markdown("##### 👥 Informasi Data User")
+            jml_umum_u = int((df_dash_users["Durasi_Menit"] == 100).sum()) if len(df_dash_users) > 0 else 0
+            jml_dis_u = int((df_dash_users["Durasi_Menit"] == 130).sum()) if len(df_dash_users) > 0 else 0
+            jml_ver_u = int((df_dash_users["Status_Verifikasi"] == "Terverifikasi").sum()) if len(df_dash_users) > 0 else 0
+            st.write(f"- **Total Peserta Terdaftar:** {len(df_dash_users)} User")
+            st.write(f"- **Akun Gratis / Berbayar:** {jml_user_gratis} / {jml_user_berbayar} User")
+            st.write(f"- **Kategori Umum / Disabilitas:** {jml_umum_u} / {jml_dis_u} User")
+            st.write(f"- **Status Terverifikasi:** {jml_ver_u} User Aktif")
+
+    with ci_s:
+        with st.container(border=True):
+            st.markdown("##### 📚 Informasi Jumlah Soal")
+            s_twk = int((df_dash_soal["Subtes"] == "TWK").sum()) if len(df_dash_soal) > 0 else 0
+            s_tiu = int((df_dash_soal["Subtes"] == "TIU").sum()) if len(df_dash_soal) > 0 else 0
+            s_tkp = int((df_dash_soal["Subtes"] == "TKP").sum()) if len(df_dash_soal) > 0 else 0
+            st.write(f"- **Total Bank Soal Aktif:** {len(df_dash_soal)} Butir Soal")
+            st.write(f"- **Subtes TWK / TIU / TKP:** {s_twk} / {s_tiu} / {s_tkp} Butir")
+            st.write(f"- **Komposisi Ujian BKN:** 30 TWK + 35 TIU + 45 TKP")
+            st.write(f"- **Skema Bobot:** TWK/TIU (5/0) • TKP (1–5)")
+
+    with ci_k:
+        with st.container(border=True):
+            st.markdown("##### 🎯 Informasi Tingkat Keberhasilan")
+            persen_all_lulus = (jml_lulus_all / max(len(df_dash_hasil), 1)) * 100 if len(df_dash_hasil) > 0 else 0.0
+            st.write(f"- **Keberhasilan Paket 110 Soal:** {persen_lulus_110:.1f}%")
+            st.write(f"- **Keberhasilan Keseluruhan Sesi:** {persen_all_lulus:.1f}%")
+            st.write(f"- **Peserta Lulus Passing Grade:** {jml_lulus_all} Sesi")
+            st.write(f"- **Ambang Batas:** TWK 65 • TIU 80 • TKP 166")
+
+    st.markdown("#### 📈 Grafik User, Jumlah Soal, & Tingkat Keberhasilan Peserta Try Out")
+    fig_utama_3, ax_u3 = plt.subplots(1, 3, figsize=(15.0, 4.3), dpi=95)  # 3 Grafik Khusus: User, Jumlah Soal, & Keberhasilan
+    fig_utama_3.patch.set_facecolor("#ffffff")
+
+    # Grafik A: Grafik Data User (Tier Akun & Status Verifikasi)
+    if len(df_dash_users) > 0:
+        kat_user_lbl = ["Total User", "Gratis", "Berbayar", "Terverifikasi"]
+        kat_user_val = [
+            len(df_dash_users),
+            jml_user_gratis,
+            jml_user_berbayar,
+            int((df_dash_users["Status_Verifikasi"] == "Terverifikasi").sum())
+        ]
+        b_u3a = ax_u3[0].bar(kat_user_lbl, kat_user_val, color=["#0b3b60", "#0284c7", "#d97706", "#16a34a"], width=0.52)
+        for b in b_u3a:
+            hv = int(b.get_height())
+            ax_u3[0].text(b.get_x() + b.get_width()/2, hv + 0.2, f"{hv}", ha="center", fontweight="bold", fontsize=9)
+        ax_u3[0].set_ylim(0, max(kat_user_val) + 2)
+    ax_u3[0].set_title("Grafik 1: Statistik & Kategori User Terdaftar", fontweight="bold", color="#0b3b60", fontsize=10.5)
+    ax_u3[0].set_ylabel("Jumlah User")
+    ax_u3[0].spines["top"].set_visible(False)
+    ax_u3[0].spines["right"].set_visible(False)
+
+    # Grafik B: Grafik Jumlah Soal per Subtes
+    if len(df_dash_soal) > 0:
+        sub_soal_lbl = ["TWK", "TIU", "TKP"]
+        sub_soal_val = [
+            int((df_dash_soal["Subtes"] == "TWK").sum()),
+            int((df_dash_soal["Subtes"] == "TIU").sum()),
+            int((df_dash_soal["Subtes"] == "TKP").sum())
+        ]
+        b_u3b = ax_u3[1].bar(sub_soal_lbl, sub_soal_val, color=["#1d4ed8", "#0f766e", "#b45309"], width=0.48)
+        for b in b_u3b:
+            hv = int(b.get_height())
+            ax_u3[1].text(b.get_x() + b.get_width()/2, hv + 2.5, f"{hv} Soal", ha="center", fontweight="bold", fontsize=9)
+        ax_u3[1].set_ylim(0, max(sub_soal_val) + 22)
+    ax_u3[1].set_title("Grafik 2: Jumlah Bank Soal per Subtes SKD", fontweight="bold", color="#0b3b60", fontsize=10.5)
+    ax_u3[1].set_ylabel("Jumlah Butir Soal")
+    ax_u3[1].spines["top"].set_visible(False)
+    ax_u3[1].spines["right"].set_visible(False)
+
+    # Grafik C: Grafik Tingkat Keberhasilan Peserta Try Out (Per Subtes & Keseluruhan)
+    if len(df_110_dash) > 0:
+        rate_twk = (df_110_dash["Skor_TWK"] >= 65).mean() * 100
+        rate_tiu = (df_110_dash["Skor_TIU"] >= 80).mean() * 100
+        rate_tkp = (df_110_dash["Skor_TKP"] >= 166).mean() * 100
+        rate_all = (df_110_dash["Status_Kelulusan"] == "LULUS PASSING GRADE BKN").mean() * 100
+        lbl_sukses = ["Lulus TWK\n(>=65)", "Lulus TIU\n(>=80)", "Lulus TKP\n(>=166)", "Lulus Total\nPG BKN"]
+        val_sukses = [rate_twk, rate_tiu, rate_tkp, rate_all]
+        b_u3c = ax_u3[2].bar(lbl_sukses, val_sukses, color=["#2563eb", "#0d9488", "#d97706", "#16a34a"], width=0.52)
+        for b in b_u3c:
+            hv = b.get_height()
+            ax_u3[2].text(b.get_x() + b.get_width()/2, hv + 2, f"{hv:.1f}%", ha="center", fontweight="bold", fontsize=9)
+        ax_u3[2].set_ylim(0, 118)
+    ax_u3[2].set_title("Grafik 3: Tingkat Keberhasilan Peserta Try Out (%)", fontweight="bold", color="#0b3b60", fontsize=10.5)
+    ax_u3[2].set_ylabel("Persentase Kelulusan (%)")
+    ax_u3[2].spines["top"].set_visible(False)
+    ax_u3[2].spines["right"].set_visible(False)
+
+    plt.tight_layout(pad=1.5)
+    st.pyplot(fig_utama_3)
+    plt.close(fig_utama_3)
+
+    st.markdown("---")
+    if len(df_110_dash) == 0:
+        st.info("Belum ada data sesi ujian 110 soal yang terekam untuk divisualisasikan pada Dashboard.")
+    else:
+        fig_dash, ax_d = plt.subplots(2, 3, figsize=(15.0, 8.6), dpi=95)  # Dashboard 6 Panel Visualisasi Profesional Lanjutan
+        fig_dash.patch.set_facecolor("#ffffff")
+
+        # Panel 1: Rata-Rata Skor Subtes vs Passing Grade BKN
+        sub_names = ["TWK\n(Maks 150)", "TIU\n(Maks 175)", "TKP\n(Maks 225)"]
+        rerata_subs = [df_110_dash["Skor_TWK"].mean(), df_110_dash["Skor_TIU"].mean(), df_110_dash["Skor_TKP"].mean()]
+        pg_bkn_vals = [65, 80, 166]
+        xd = np.arange(3)
+        b_d1 = ax_d[0, 0].bar(xd - 0.17, rerata_subs, width=0.34, label="Rerata Peserta", color="#0b3b60")
+        b_d2 = ax_d[0, 0].bar(xd + 0.17, pg_bkn_vals, width=0.34, label="Passing Grade BKN", color="#dc2626")
+        for b in b_d1:
+            ax_d[0, 0].text(b.get_x() + b.get_width()/2, b.get_height() + 3, f"{b.get_height():.1f}", ha="center", fontweight="bold", fontsize=8.5)
+        for b in b_d2:
+            ax_d[0, 0].text(b.get_x() + b.get_width()/2, b.get_height() + 3, f"{int(b.get_height())}", ha="center", fontweight="bold", fontsize=8.5, color="#b91c1c")
+        ax_d[0, 0].set_xticks(xd)
+        ax_d[0, 0].set_xticklabels(sub_names, fontsize=8.5)
+        ax_d[0, 0].set_ylim(0, 245)
+        ax_d[0, 0].set_title("1. Rerata Capaian Subtes vs Passing Grade BKN", fontweight="bold", color="#0b3b60", fontsize=10.5)
+        ax_d[0, 0].legend(fontsize=8)
+        ax_d[0, 0].spines["top"].set_visible(False)
+        ax_d[0, 0].spines["right"].set_visible(False)
+
+        # Panel 2: Distribusi Skor Total SKD (Histogram + Garis Ambang Batas 311)
+        ax_d[0, 1].hist(df_110_dash["Skor_Total"], bins=7, color="#1d4ed8", edgecolor="white", alpha=0.88)
+        ax_d[0, 1].axvline(311, color="#dc2626", linestyle="--", linewidth=1.8, label="Batas PG Akumulasi (311)")
+        ax_d[0, 1].axvline(rerata_skor_110, color="#16a34a", linestyle="-.", linewidth=1.8, label=f"Rerata ({rerata_skor_110:.1f})")
+        ax_d[0, 1].set_title("2. Sebaran Skor Total Peserta (Paket 110 Soal)", fontweight="bold", color="#0b3b60", fontsize=10.5)
+        ax_d[0, 1].set_xlabel("Skor Total SKD", fontsize=8.5)
+        ax_d[0, 1].set_ylabel("Jumlah Sesi", fontsize=8.5)
+        ax_d[0, 1].legend(fontsize=8)
+        ax_d[0, 1].spines["top"].set_visible(False)
+        ax_d[0, 1].spines["right"].set_visible(False)
+
+        # Panel 3: Rasio Kelulusan Passing Grade BKN (Donut Chart)
+        lulus_cnt = df_110_dash["Status_Kelulusan"].value_counts()
+        cols_pie = ["#16a34a" if "LULUS PASSING" in k else "#dc2626" for k in lulus_cnt.index]
+        wedges, texts, autotexts = ax_d[0, 2].pie(
+            lulus_cnt.values, labels=["Lulus PG" if "LULUS PASSING" in k else "Belum Lulus" for k in lulus_cnt.index],
+            autopct="%1.1f%%", startangle=135, colors=cols_pie, pctdistance=0.75,
+            wedgeprops={"width": 0.45, "edgecolor": "white", "linewidth": 2}
+        )
+        for at in autotexts:
+            at.set_color("white")
+            at.set_fontweight("bold")
+            at.set_fontsize(8.5)
+        ax_d[0, 2].set_title("3. Proporsi Kelulusan Passing Grade BKN", fontweight="bold", color="#0b3b60", fontsize=10.5)
+
+        # Panel 4: Peringkat 7 Besar Instansi Berdasarkan Rerata Skor Total
+        top_inst = df_110_dash.groupby("Instansi_Tujuan")["Skor_Total"].mean().sort_values(ascending=True).tail(7)
+        b_d4 = ax_d[1, 0].barh(top_inst.index, top_inst.values, color="#0f766e", height=0.58)
+        for b in b_d4:
+            wv = b.get_width()
+            ax_d[1, 0].text(wv + 4, b.get_y() + b.get_height()/2, f"{wv:.1f}", va="center", fontweight="bold", fontsize=8)
+        ax_d[1, 0].set_xlim(0, 510)
+        ax_d[1, 0].set_title("4. Top 7 Instansi Tujuan (Rerata Skor SKD)", fontweight="bold", color="#0b3b60", fontsize=10.5)
+        ax_d[1, 0].tick_params(axis="y", labelsize=8)
+        ax_d[1, 0].spines["top"].set_visible(False)
+        ax_d[1, 0].spines["right"].set_visible(False)
+
+        # Panel 5: Korelasi Waktu Pengerjaan (Menit) vs Skor Total SKD
+        menit_kerja = df_110_dash["Durasi_Detik"] / 60.0
+        warna_scatter = ["#16a34a" if s == "LULUS PASSING GRADE BKN" else "#dc2626" for s in df_110_dash["Status_Kelulusan"]]
+        ax_d[1, 1].scatter(menit_kerja, df_110_dash["Skor_Total"], c=warna_scatter, s=55, alpha=0.85, edgecolors="white")
+        ax_d[1, 1].axhline(311, color="#64748b", linestyle=":", linewidth=1.2)
+        ax_d[1, 1].set_title("5. Hubungan Durasi Pengerjaan vs Skor Total", fontweight="bold", color="#0b3b60", fontsize=10.5)
+        ax_d[1, 1].set_xlabel("Durasi Pengerjaan (Menit)", fontsize=8.5)
+        ax_d[1, 1].set_ylabel("Skor Total SKD", fontsize=8.5)
+        ax_d[1, 1].spines["top"].set_visible(False)
+        ax_d[1, 1].spines["right"].set_visible(False)
+
+        # Panel 6: Komposisi Bank Soal per Subtes & Tingkat Kesulitan
+        if len(df_dash_soal) > 0 and "Tingkat_Kesulitan" in df_dash_soal.columns:
+            ct_d6 = pd.crosstab(df_dash_soal["Subtes"], df_dash_soal["Tingkat_Kesulitan"])
+            kol_urut = [c for c in ["Mudah", "Sedang", "HOTS"] if c in ct_d6.columns]
+            ct_d6[kol_urut].plot(kind="bar", ax=ax_d[1, 2], color=["#16a34a", "#0284c7", "#d97706"], width=0.62)
+            ax_d[1, 2].set_title("6. Komposisi Bank Soal per Level Kesulitan", fontweight="bold", color="#0b3b60", fontsize=10.5)
+            ax_d[1, 2].set_xlabel("Subtes SKD", fontsize=8.5)
+            ax_d[1, 2].tick_params(axis="x", rotation=0, labelsize=8.5)
+            ax_d[1, 2].legend(fontsize=7.5)
+            ax_d[1, 2].spines["top"].set_visible(False)
+            ax_d[1, 2].spines["right"].set_visible(False)
+
+        plt.tight_layout(pad=1.6)
+        st.pyplot(fig_dash)
+        plt.close(fig_dash)
+
+        with st.expander("📋 Lihat Ringkasan Statistik Agregat per Paket Ujian"):
+            df_ringkas_pkt = df_dash_hasil.groupby("Paket_Ujian").agg(
+                Jumlah_Sesi=("ID_Hasil", "count"),
+                Rerata_TWK=("Skor_TWK", "mean"),
+                Rerata_TIU=("Skor_TIU", "mean"),
+                Rerata_TKP=("Skor_TKP", "mean"),
+                Rerata_Total=("Skor_Total", "mean"),
+                Skor_Tertinggi=("Skor_Total", "max")
+            ).round(1).reset_index()
+            st.dataframe(df_ringkas_pkt, use_container_width=True, hide_index=True)
+
+with tabs[1]:  # TAB 2: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
     col_reg, col_log = st.columns([1.25, 1.0], gap="large")  # Tata letak dua kolom sejajar
     with col_reg:  # Kolom kiri formulir pendaftaran
         st.subheader("📋 Pendaftaran Peserta Try Out CPNS (SKD)")
@@ -559,7 +794,7 @@ with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
             kode_paket_in = pilihan_paket_labels[paket_lbl_in]  # Kode paket terpilih
 
             if KONFIG_PAKET[kode_paket_in]["Tier"] == "Berbayar":  # Informasi pembayaran jika memilih paket 110 soal
-                st.info("💳 **Info Paket Berbayar (Dengan berkontribusi Pengembangan Sistem Rp.20.000 Mendapatkan Semua Paket Try Out berbayar):** Transfer ke **Bank BRI 5733 0102 63 535 a.n. IDI HERMANSYAH/ Gopay 085290324023**. Akun langsung tercatat dan menunggu aktivasi Admin.")
+                st.info("💳 **Info Paket Berbayar (110 Soal — Rp 20.000):** Transfer ke **Bank BRI 564201025614536 a.n. IDI HERMANSYAH**. Akun langsung tercatat dan menunggu aktivasi Admin.")
 
             submit_reg = st.form_submit_button("✅ Daftar Sekarang", use_container_width=True, type="primary")  # Tombol daftar
             if submit_reg:  # Proses pendaftaran saat tombol ditekan
@@ -591,7 +826,7 @@ with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
                         kirim_notifikasi_pendaftaran(nama_in.strip(), email_clean, hp_in.strip(), kat_pelamar_in, kode_paket_in)  # Kirim notifikasi ke Admin
                         if tier_acc == "Gratis":  # Akun gratis langsung masuk Ruang Ujian
                             st.session_state["user_aktif"] = user_baru  # Set sesi aktif
-                            st.session_state["auto_ke_ruang_ujian"] = True  # Aktifkan perpindahan otomatis ke Tab 2
+                            st.session_state["auto_ke_ruang_ujian"] = True  # Aktifkan perpindahan otomatis ke Tab 3
                             st.success("Pendaftaran akun gratis berhasil! Mengalihkan otomatis ke Ruang Ujian CAT BKN...")
                             st.rerun()  # Muat ulang untuk pindah tab
                         else:  # Akun berbayar menunggu verifikasi pembayaran
@@ -612,12 +847,12 @@ with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
                     rec = cocok.iloc[0].to_dict()  # Ambil profil peserta
                     if rec["Status_Verifikasi"] != "Terverifikasi":  # Cek status verifikasi akun berbayar
                         st.warning("Akun Paket Berbayar Anda sedang menunggu verifikasi pembayaran oleh Admin.")
-                    else:  # Berhasil login -> otomatis pindah ke Tab 2 Ruang Ujian CAT BKN
+                    else:  # Berhasil login -> otomatis pindah ke Tab 3 Ruang Ujian CAT BKN
                         st.session_state["user_aktif"] = rec  # Simpan sesi aktif
                         st.session_state["ujian_sedang_berjalan"] = False  # Siapkan layar persiapan CAT BKN
-                        st.session_state["auto_ke_ruang_ujian"] = True  # Picu pengalihan otomatis ke Tab 2
+                        st.session_state["auto_ke_ruang_ujian"] = True  # Picu pengalihan otomatis ke Tab 3
                         st.success(f"Selamat datang, {rec['Nama']}! Mengalihkan ke Ruang Ujian CAT BKN...")
-                        st.rerun()  # Render ulang aplikasi untuk membuka Tab 2
+                        st.rerun()  # Render ulang aplikasi untuk membuka Tab 3
 
         if st.session_state["user_aktif"] is not None:  # Informasi sesi peserta yang sedang login
             u_now = st.session_state["user_aktif"]
@@ -627,10 +862,10 @@ with tabs[0]:  # TAB 1: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
                 st.session_state["ujian_sedang_berjalan"] = False
                 st.rerun()
 
-with tabs[1]:  # TAB 2: RUANG UJIAN CAT BKN & HASIL EVALUASI PRESISI
+with tabs[2]:  # TAB 3: RUANG UJIAN CAT BKN & HASIL EVALUASI PRESISI
     user_now = st.session_state["user_aktif"]  # Ambil profil peserta yang sedang aktif
     if user_now is None:  # Jika belum login
-        st.warning("Silakan login menggunakan **Alamat Email Terdaftar** pada **Tab 1. Registrasi & Login Peserta** untuk mengakses Ruang Ujian CAT BKN.")
+        st.warning("Silakan login menggunakan **Alamat Email Terdaftar** pada **Tab 2. Registrasi & Login Peserta** untuk mengakses Ruang Ujian CAT BKN.")
     else:  # Peserta sudah terautentikasi
         df_bank = muat_csv_aman(FILE_SOAL, ["Kode_Soal", "Subtes", "Topik", "Tingkat_Kesulitan", "Pertanyaan", "Opsi_A", "Opsi_B", "Opsi_C", "Opsi_D", "Opsi_E", "Kunci_Jawaban", "Skor_A", "Skor_B", "Skor_C", "Skor_D", "Skor_E", "Skor_Opsi_JSON", "Pembahasan", "Gambar_Path"])
         if not st.session_state["ujian_sedang_berjalan"]:  # Layar persiapan sebelum menekan Mulai Ujian
@@ -879,7 +1114,7 @@ with tabs[1]:  # TAB 2: RUANG UJIAN CAT BKN & HASIL EVALUASI PRESISI
                                 st.session_state["nomor_soal_aktif"] = n_btn
                                 st.rerun()
 
-with tabs[2]:  # TAB 3: KLASEMEN PERINGKAT NASIONAL & ANALITIK USER
+with tabs[3]:  # TAB 4: KLASEMEN PERINGKAT NASIONAL & ANALITIK USER
     st.subheader("🏆 Klasemen Peringkat Nasional & Analitik Capaian Peserta")
     df_h_all = muat_csv_aman(FILE_HASIL, ["ID_Hasil", "Waktu_Selesai", "Nama", "Email", "Instansi_Tujuan", "Paket_Ujian", "Total_Soal",
                                           "Skor_TWK", "Skor_TIU", "Skor_TKP", "Skor_Total", "Skor_Maks", "Durasi_Detik", "Status_Kelulusan"])
@@ -898,7 +1133,7 @@ with tabs[2]:  # TAB 3: KLASEMEN PERINGKAT NASIONAL & ANALITIK USER
             hide_index=True
         )
 
-with tabs[3]:  # TAB 4: PAPAN PENGUMUMAN RESMI & MATERI AJAR STRATEGIS
+with tabs[4]:  # TAB 5: PAPAN PENGUMUMAN RESMI & MATERI AJAR STRATEGIS
     st.subheader("📢 Papan Pengumuman Resmi & Materi Ajar Strategis")
     df_inf = muat_csv_aman(FILE_INFO, ["ID_Info", "Kategori", "Judul", "Konten", "Penulis", "Tanggal"])
     for _, row_i in df_inf.iterrows():
@@ -907,8 +1142,8 @@ with tabs[3]:  # TAB 4: PAPAN PENGUMUMAN RESMI & MATERI AJAR STRATEGIS
             st.write(row_i["Konten"])
             st.caption(f"Oleh: {row_i['Penulis']} • Tanggal: {row_i['Tanggal']}")
 
-if is_admin_portal:  # TAB 5: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /?portal=admin)
-    with tabs[4]:
+if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /?portal=admin)
+    with tabs[5]:
         if not st.session_state["admin_terautentikasi"]:
             st.warning("Masukkan Kata Sandi Otorisasi Administrator untuk membuka panel manajemen.")
             pwd_in = st.text_input("Kata Sandi Admin / Operator", type="password")
