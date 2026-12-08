@@ -1,0 +1,2 @@
+ID_Audit,Waktu,Kategori_Event,Aktor,Detail_Aktivitas,Status
+SEC-INIT01,2026-12-08 03:02:29,INISIALISASI_KEAMANAN,SYSTEM,"Aktivasi proteksi SHA-256 Checksum, Sanitasi XSS/CSV, Rate-Limit Admin, & 1 User = 1 Platform",AMAN
