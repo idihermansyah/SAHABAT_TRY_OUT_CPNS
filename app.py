@@ -799,8 +799,8 @@ with tabs[1]:  # TAB 2: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
             paket_lbl_in = st.selectbox("Pilih Paket Simulasi Try Out *", list(pilihan_paket_labels.keys()))
             kode_paket_in = pilihan_paket_labels[paket_lbl_in]  # Kode paket terpilih
 
-            if KONFIG_PAKET[kode_paket_in]["Tier"] == "Berbayar":  # Informasi pembayaran jika memilih paket 110 soal
-                st.info("💳 **Info Paket Berbayar (110 Soal — Rp 20.000):** Transfer ke **Bank BRI 564201025614536 a.n. IDI HERMANSYAH**. Akun langsung tercatat dan menunggu aktivasi Admin.")
+            if KONFIG_PAKET[kode_paket_in]["Tier"] == "Berbayar":  # Informasi pembayaran jika memilih Akun Berbayar
+                st.info("💳 **Info Paket Berbayar  (Kontribusi Pengembangan Sistem Rp 20.000):** Transfer ke **Bank BRI 5733 0102 0163 535 a.n. IDI HERMANSYAH/ Gopay 0852-9032-4023**. Akun langsung tercatat dan menunggu aktivasi Admin.")
 
             submit_reg = st.form_submit_button("✅ Daftar Sekarang", use_container_width=True, type="primary")  # Tombol daftar
             if submit_reg:  # Proses pendaftaran saat tombol ditekan
