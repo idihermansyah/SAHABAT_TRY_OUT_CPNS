@@ -5,7 +5,7 @@ import html  # Menyediakan sanitasi HTML untuk mencegah injeksi skrip XSS
 import json  # Mengurai kamus bobot skor opsi A-E dari string JSON
 import time  # Mengatur pengukuran waktu eksekusi sesi ujian
 import uuid  # Membangkitkan identitas unik setiap transaksi notifikasi pendaftaran
-import fcntl  # Mengelola penguncian berkas (file-locking) multi-user bersamaan pada Linux/Cloud
+import threading  # Menyediakan penguncian thread-safe lintas-OS dan kontainer Streamlit Cloud
 import random  # Menyediakan pengacakan butir soal dan opsi jawaban secara terisolasi
 import hashlib  # Menghasilkan seed deterministik SHA-256 berbasis email peserta
 import smtplib  # Mengirimkan notifikasi email otomatis ke administrator sistem
@@ -138,20 +138,22 @@ def buat_tanda_tangan_skor(email, paket, twk, tiu, tkp, total):  # Fungsi hash S
     payload = f"{str(email).lower()}|{paket}|{int(twk)}|{int(tiu)}|{int(tkp)}|{int(total)}|{KUNCI_INTEGRITAS_SKOR}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16].upper()
 
-def simpan_csv_multiuser_aman(df_target, path_file):  # Penulisan CSV atomik + file lock agar aman saat banyak user bersamaan
-    lock_path = f"{path_file}.lock"  # Berkas pengunci sementara per tabel
+_CSV_THREAD_LOCK = threading.RLock()  # Kunci aman lintas-pengguna dalam proses server yang kompatibel di semua OS & Cloud
+
+def simpan_csv_multiuser_aman(df_target, path_file):  # Penulisan CSV atomik lintas-platform tanpa risiko deadlock di Cloud
     tmp_path = f"{path_file}.{uuid.uuid4().hex[:8]}.tmp"  # Berkas sementara unik per sesi pengguna
-    with open(lock_path, "w", encoding="utf-8") as f_lock:  # Membuka kunci eksklusif lintas sesi
-        fcntl.flock(f_lock.fileno(), fcntl.LOCK_EX)  # Mengunci antrean tulis agar tidak saling menimpa
+    with _CSV_THREAD_LOCK:  # Mengantrekan penulisan antar-pengguna secara aman dan cepat
         try:
             df_target.to_csv(tmp_path, index=False)  # Menulis data ke berkas sementara terlebih dahulu
             os.replace(tmp_path, path_file)  # Mengganti berkas utama secara atomik dalam satu operasi OS
         finally:
             if os.path.exists(tmp_path):  # Membersihkan sisa berkas sementara jika terjadi gangguan
-                os.remove(tmp_path)
-            fcntl.flock(f_lock.fileno(), fcntl.LOCK_UN)  # Melepaskan kunci agar user berikutnya segera diproses
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
-@st.cache_data(ttl=2, show_spinner=False)  # Cache singkat 2 detik agar sinkronisasi real-time antar-user tetap responsif
+@st.cache_data(ttl=5, show_spinner=False)  # Cache 5 detik agar beban I/O ringan saat diakses puluhan user bersamaan
 def muat_csv_cached(path_file, mtime_val, kolom_default):  # Fungsi pembaca CSV berbasis timestamp modifikasi
     if os.path.exists(path_file):  # Mengecek keberadaan berkas di disk
         try:  # Blok pembacaan aman dengan paksa kolom teks sebagai string
@@ -186,9 +188,9 @@ def kelola_kunci_sesi_tunggal(email_user, token_sesi, aksi="klaim", paksa=False)
     email_k = str(email_user).strip().lower()  # Normalisasi alamat email sebagai kunci akun
     skrg = datetime.now()  # Stempel waktu saat ini
     df_s = muat_csv_aman(FILE_SESI_AKTIF, ["Email", "Session_Token", "Heartbeat_Terakhir"])  # Muat tabel sesi aktif
-    if len(df_s) > 0:  # Bersihkan sesi lama yang sudah tidak mengirim heartbeat lebih dari 2 menit (kedaluwarsa)
+    if len(df_s) > 0:  # Bersihkan sesi lama yang sudah tidak aktif lebih dari 45 detik agar user tidak terkunci saat pindah jaringan
         df_s["Heartbeat_DT"] = pd.to_datetime(df_s["Heartbeat_Terakhir"], errors="coerce")
-        df_s = df_s[(skrg - df_s["Heartbeat_DT"]).dt.total_seconds().fillna(999) < 120].drop(columns=["Heartbeat_DT"])
+        df_s = df_s[(skrg - df_s["Heartbeat_DT"]).dt.total_seconds().fillna(999) < 45].drop(columns=["Heartbeat_DT"])
 
     if aksi == "lepas":  # Melepaskan kunci sesi saat user menekan tombol Keluar Sesi
         df_s = df_s[df_s["Email"].astype(str).str.lower() != email_k].copy()
@@ -617,18 +619,9 @@ else:  # Workspace Pengelola menampilkan 6 Tab Lengkap termasuk Dashboard & Pane
         "🔐 6. Panel Khusus Admin & Operator"
     ])
 
-# Keep-Alive & Anti-Idle Heartbeat: Menjaga sesi WebSocket dan kunci 1 User = 1 Platform selalu aktif 24/7
-@st.fragment(run_every="25s")
-def _heartbeat_keep_alive():
-    if st.session_state.get("user_aktif") is not None:  # Perbarui detak jantung kunci sesi tunggal 1 User = 1 Platform
-        kelola_kunci_sesi_tunggal(st.session_state["user_aktif"]["Email"], st.session_state["client_session_token"], aksi="klaim", paksa=True)
-    st.components.v1.html("""
-    <script>
-    try { fetch('/_stcore/health', { cache: 'no-store' }); } catch (e) {}
-    </script>
-    """, height=0)
-
-_heartbeat_keep_alive()
+# Perbarui detak jantung kunci sesi tunggal 1 User = 1 Platform pada setiap interaksi halaman (kompatibel lintas-jaringan)
+if st.session_state.get("user_aktif") is not None:
+    kelola_kunci_sesi_tunggal(st.session_state["user_aktif"]["Email"], st.session_state["client_session_token"], aksi="klaim", paksa=True)
 
 if st.session_state.get("auto_ke_ruang_ujian", False):  # Pengalihan otomatis (auto-redirect) ke Tab 3 Ruang Ujian CAT BKN
     st.session_state["auto_ke_ruang_ujian"] = False  # Reset flag auto-redirect
