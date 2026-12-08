@@ -126,8 +126,14 @@ def samarkan_email(email_str):  # Fungsi penyamaran alamat email pada tampilan p
 @st.cache_data(ttl=5, show_spinner=False)  # Menyimpan cache pembacaan CSV 5 detik agar navigasi instan
 def muat_csv_cached(path_file, mtime_val, kolom_default):  # Fungsi pembaca CSV berbasis timestamp modifikasi
     if os.path.exists(path_file):  # Mengecek keberadaan berkas di disk
-        try:  # Blok pembacaan aman
-            return pd.read_csv(path_file)  # Membaca DataFrame dari CSV
+        try:  # Blok pembacaan aman dengan paksa kolom teks (No_HP, User_ID, Kode_Soal, ID_Notif, ID_Info, ID_Hasil) sebagai string
+            df_tmp = pd.read_csv(
+                path_file,
+                dtype={"No_HP": str, "User_ID": str, "Kode_Soal": str, "ID_Notif": str, "ID_Info": str, "ID_Hasil": str}
+            )
+            if "No_HP" in df_tmp.columns:  # Membersihkan sufiks .0 bila CSV lama pernah tersimpan sebagai float
+                df_tmp["No_HP"] = df_tmp["No_HP"].fillna("").astype(str).str.replace(r"\.0$", "", regex=True)
+            return df_tmp
         except Exception:  # Menangkap error pembacaan sementara
             pass  # Lanjut ke fallback DataFrame kosong
     return pd.DataFrame(columns=kolom_default)  # Mengembalikan DataFrame kosong berstruktur jika berkas belum ada
@@ -813,7 +819,7 @@ with tabs[1]:  # TAB 2: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
                             "User_ID": f"USR-{len(df_u)+1:03d}",
                             "Nama": nama_in.strip(),
                             "Email": email_clean,
-                            "No_HP": hp_in.strip(),
+                            "No_HP": str(hp_in).strip(),
                             "Instansi_Tujuan": instansi_in.strip() or "Umum",
                             "Kategori_Pelamar": kat_pelamar_in,
                             "Durasi_Menit": durasi_m,
@@ -823,7 +829,8 @@ with tabs[1]:  # TAB 2: REGISTRASI & LOGIN PESERTA (TANPA INPUT NIK 16 DIGIT)
                             "Waktu_Daftar": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         }
                         pd.concat([df_u, pd.DataFrame([user_baru])], ignore_index=True).to_csv(FILE_USERS, index=False)  # Simpan ke CSV
-                        kirim_notifikasi_pendaftaran(nama_in.strip(), email_clean, hp_in.strip(), kat_pelamar_in, kode_paket_in)  # Kirim notifikasi ke Admin
+                        st.cache_data.clear()  # Bersihkan cache pembacaan CSV
+                        kirim_notifikasi_pendaftaran(nama_in.strip(), email_clean, str(hp_in).strip(), kat_pelamar_in, kode_paket_in)  # Kirim notifikasi ke Admin
                         if tier_acc == "Gratis":  # Akun gratis langsung masuk Ruang Ujian
                             st.session_state["user_aktif"] = user_baru  # Set sesi aktif
                             st.session_state["auto_ke_ruang_ujian"] = True  # Aktifkan perpindahan otomatis ke Tab 3
@@ -1091,6 +1098,7 @@ with tabs[2]:  # TAB 3: RUANG UJIAN CAT BKN & HASIL EVALUASI PRESISI
                         "Status_Kelulusan": hasil_eval["Status"]
                     }])
                     pd.concat([df_h_old, rekam_baru], ignore_index=True).to_csv(FILE_HASIL, index=False)
+                    st.cache_data.clear()
                     st.rerun()
 
             with col_nav:  # Kolom kanan: Papan Navigasi Nomor Soal CAT BKN (5 kolom per baris)
@@ -1233,7 +1241,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                         else:
                             st.dataframe(df_imp[kolom_templat_soal].head(5), use_container_width=True, hide_index=True)
                             if st.button("🚀 Impor & Tambahkan Semua Soal ke Bank Soal", type="primary", use_container_width=True):
-                                df_s_old = pd.read_csv(FILE_SOAL)
+                                df_s_old = pd.read_csv(FILE_SOAL, dtype={"Kode_Soal": str})
                                 urutan_awal = len(df_s_old)
                                 baris_impor_list = []
                                 for idx_r, r_in in df_imp.iterrows():
@@ -1292,6 +1300,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
 
                                 if baris_impor_list:
                                     pd.concat([df_s_old, pd.DataFrame(baris_impor_list)], ignore_index=True).to_csv(FILE_SOAL, index=False)
+                                    st.cache_data.clear()
                                     st.success(f"Berhasil mengimpor {len(baris_impor_list)} butir soal baru ke Bank Soal SKD!")
                                     st.rerun()
                                 else:
@@ -1321,7 +1330,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                     bahas_baru = st.text_area("Pembahasan Kunci Jawaban")
                     if st.form_submit_button("💾 Simpan Butir Soal ke Bank Soal", type="primary"):
                         if tanya_baru.strip():
-                            df_s_old = pd.read_csv(FILE_SOAL)
+                            df_s_old = pd.read_csv(FILE_SOAL, dtype={"Kode_Soal": str})
                             kunci_opt = max(opsi_skr, key=opsi_skr.get)
                             kode_baru = f"{sub_baru}-{len(df_s_old)+1:03d}"
                             baris_s = pd.DataFrame([{
@@ -1333,12 +1342,13 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                                 "Skor_Opsi_JSON": json.dumps(opsi_skr), "Pembahasan": bahas_baru.strip(), "Gambar_Path": ""
                             }])
                             pd.concat([df_s_old, baris_s], ignore_index=True).to_csv(FILE_SOAL, index=False)
+                            st.cache_data.clear()
                             st.success(f"Soal {kode_baru} berhasil disimpan dengan bobot skor {opsi_skr}!")
                             st.rerun()
 
                 st.markdown("---")
                 st.markdown("#### 🔍 Pencarian, Filter, Centang Massal, Edit & Hapus Bank Soal Tersimpan")
-                df_s_view = pd.read_csv(FILE_SOAL)
+                df_s_view = pd.read_csv(FILE_SOAL, dtype={"Kode_Soal": str})
                 c_f_s1, c_f_s2, c_f_s3 = st.columns([1.0, 1.0, 2.0])
                 f_sub = c_f_s1.selectbox("Filter Subtes", ["Semua", "TWK", "TIU", "TKP"], key="flt_sub_adm")
                 f_diff = c_f_s2.selectbox("Filter Tingkat Soal", ["Semua", "Mudah", "Sedang", "HOTS"], key="flt_diff_adm")
@@ -1376,14 +1386,15 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                     if not kode_tercentang:
                         st.warning("Silakan centang minimal satu soal pada kolom 'Pilih' di tabel atas sebelum menghapus.")
                     else:
-                        df_s_full = pd.read_csv(FILE_SOAL)  # Muat seluruh bank soal
+                        df_s_full = pd.read_csv(FILE_SOAL, dtype={"Kode_Soal": str})  # Muat seluruh bank soal
                         df_s_sisa = df_s_full[~df_s_full["Kode_Soal"].isin(kode_tercentang)].copy()  # Hapus seluruh baris yang tercentang
                         df_s_sisa.to_csv(FILE_SOAL, index=False)  # Simpan perubahan ke CSV
+                        st.cache_data.clear()
                         st.success(f"Berhasil menghapus {len(kode_tercentang)} soal yang tercentang ({', '.join(kode_tercentang[:5])}{'...' if len(kode_tercentang) > 5 else ''})!")
                         st.rerun()
 
                 st.markdown("#### ✏️ Edit Soal atau Hapus Soal Satuan")
-                df_s_all_edit = pd.read_csv(FILE_SOAL)
+                df_s_all_edit = pd.read_csv(FILE_SOAL, dtype={"Kode_Soal": str})
                 if len(df_s_all_edit) > 0:
                     opsi_pilih_edit = [f"{r['Kode_Soal']} | [{r['Subtes']}] {str(r['Pertanyaan'])[:65]}..." for _, r in df_s_all_edit.iterrows()]
                     pilihan_edit_lbl = st.selectbox("Pilih Butir Soal untuk Diedit / Dihapus:", opsi_pilih_edit, key="sel_edit_soal_adm")
@@ -1430,18 +1441,22 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                             df_s_all_edit.loc[idx_loc, "Skor_Opsi_JSON"] = json.dumps(opsi_ed_skr)
                             df_s_all_edit.loc[idx_loc, "Pembahasan"] = bahas_ed.strip()
                             df_s_all_edit.to_csv(FILE_SOAL, index=False)
+                            st.cache_data.clear()
                             st.success(f"Perubahan pada soal {kode_target_edit} berhasil disimpan!")
                             st.rerun()
 
                         if hapus_satu_btn:
                             df_s_sisa_satu = df_s_all_edit[df_s_all_edit["Kode_Soal"] != kode_target_edit].copy()
                             df_s_sisa_satu.to_csv(FILE_SOAL, index=False)
+                            st.cache_data.clear()
                             st.success(f"Soal {kode_target_edit} berhasil dihapus dari Bank Soal!")
                             st.rerun()
 
             with sub_adm[1]:  # SUB-TAB 2: PENCARIAN, FILTER, CENTANG, EDIT & HAPUS MASSAL PESERTA
                 st.markdown("#### 👥 Pencarian, Filter & Manajemen Tabel Peserta (Centang Massal, Verifikasi, Edit & Hapus)")
-                df_u_adm = pd.read_csv(FILE_USERS)
+                df_u_adm = pd.read_csv(FILE_USERS, dtype={"No_HP": str, "User_ID": str})  # Paksa No_HP & User_ID bertipe string
+                if "No_HP" in df_u_adm.columns:  # Bersihkan format desimal .0 jika ada
+                    df_u_adm["No_HP"] = df_u_adm["No_HP"].fillna("").astype(str).str.replace(r"\.0$", "", regex=True)
                 if len(df_u_adm) == 0:
                     st.info("Belum ada data peserta yang tercatat.")
                 else:
@@ -1485,6 +1500,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                         else:
                             df_u_sisa = df_u_adm[~df_u_adm["User_ID"].isin(uid_tercentang)].copy()  # Menghapus baris peserta tercentang
                             df_u_sisa.to_csv(FILE_USERS, index=False)  # Menyimpan pembaruan ke CSV
+                            st.cache_data.clear()
                             st.success(f"Berhasil menghapus {len(uid_tercentang)} data peserta yang tercentang!")
                             st.rerun()
 
@@ -1511,18 +1527,21 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
 
                         if simpan_u_btn:
                             idx_u_loc = df_u_adm[df_u_adm["User_ID"] == uid_target_edit].index
-                            df_u_adm.loc[idx_u_loc, "Nama"] = nama_u_ed.strip()
-                            df_u_adm.loc[idx_u_loc, "Email"] = email_u_ed.strip().lower()
-                            df_u_adm.loc[idx_u_loc, "No_HP"] = hp_u_ed.strip()
-                            df_u_adm.loc[idx_u_loc, "Instansi_Tujuan"] = inst_u_ed.strip()
-                            df_u_adm.loc[idx_u_loc, "Status_Verifikasi"] = ver_u_ed
+                            df_u_adm["No_HP"] = df_u_adm["No_HP"].astype(str)  # Jamin kolom No_HP bertipe string sebelum assignment
+                            df_u_adm.loc[idx_u_loc, "Nama"] = str(nama_u_ed).strip()
+                            df_u_adm.loc[idx_u_loc, "Email"] = str(email_u_ed).strip().lower()
+                            df_u_adm.loc[idx_u_loc, "No_HP"] = str(hp_u_ed).strip()
+                            df_u_adm.loc[idx_u_loc, "Instansi_Tujuan"] = str(inst_u_ed).strip()
+                            df_u_adm.loc[idx_u_loc, "Status_Verifikasi"] = str(ver_u_ed)
                             df_u_adm.to_csv(FILE_USERS, index=False)
-                            st.success(f"Data peserta {uid_target_edit} berhasil diperbarui!")
+                            st.cache_data.clear()
+                            st.success(f"Data peserta {uid_target_edit} berhasil diperbarui ({ver_u_ed})!")
                             st.rerun()
 
                         if hapus_u_btn:
                             df_u_sisa_satu = df_u_adm[df_u_adm["User_ID"] != uid_target_edit].copy()
                             df_u_sisa_satu.to_csv(FILE_USERS, index=False)
+                            st.cache_data.clear()
                             st.success(f"Peserta {uid_target_edit} berhasil dihapus!")
                             st.rerun()
 
@@ -1570,6 +1589,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                         else:
                             df_ntf_sisa = df_ntf_adm[~df_ntf_adm["ID_Notif"].isin(ntf_tercentang)].copy()  # Hapus notifikasi tercentang
                             df_ntf_sisa.to_csv(FILE_NOTIF, index=False)  # Simpan perubahan ke CSV
+                            st.cache_data.clear()
                             st.success(f"Berhasil menghapus {len(ntf_tercentang)} log notifikasi yang tercentang!")
                             st.rerun()
 
@@ -1592,12 +1612,14 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                             df_ntf_adm.loc[idx_n_loc, "Nama_Peserta"] = nama_ntf_ed.strip()
                             df_ntf_adm.loc[idx_n_loc, "Status_Pengiriman"] = status_ntf_ed.strip()
                             df_ntf_adm.to_csv(FILE_NOTIF, index=False)
+                            st.cache_data.clear()
                             st.success(f"Log notifikasi {id_ntf_target} berhasil diperbarui!")
                             st.rerun()
 
                         if hapus_n_btn:
                             df_ntf_sisa_satu = df_ntf_adm[df_ntf_adm["ID_Notif"] != id_ntf_target].copy()
                             df_ntf_sisa_satu.to_csv(FILE_NOTIF, index=False)
+                            st.cache_data.clear()
                             st.success(f"Log notifikasi {id_ntf_target} berhasil dihapus!")
                             st.rerun()
 
@@ -1615,6 +1637,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                                 "Konten": isi_i.strip(), "Penulis": "SAHABAT CPNS", "Tanggal": datetime.now().strftime("%Y-%m-%d")
                             }])
                             pd.concat([df_i_old, row_i], ignore_index=True).to_csv(FILE_INFO, index=False)
+                            st.cache_data.clear()
                             st.success("Pengumuman berhasil diterbitkan oleh SAHABAT CPNS!")
                             st.rerun()
 
@@ -1660,6 +1683,7 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                         else:
                             df_inf_sisa = df_inf_adm[~df_inf_adm["ID_Info"].isin(inf_tercentang)].copy()  # Hapus baris tercentang
                             df_inf_sisa.to_csv(FILE_INFO, index=False)  # Simpan perubahan ke CSV
+                            st.cache_data.clear()
                             st.success(f"Berhasil menghapus {len(inf_tercentang)} pengumuman yang tercentang!")
                             st.rerun()
 
@@ -1687,11 +1711,13 @@ if is_admin_portal:  # TAB 6: WORKSPACE KHUSUS ADMIN & OPERATOR (EKSKLUSIF VIA /
                             df_inf_adm.loc[idx_i_loc, "Judul"] = jdl_i_ed.strip()
                             df_inf_adm.loc[idx_i_loc, "Konten"] = isi_i_ed.strip()
                             df_inf_adm.to_csv(FILE_INFO, index=False)
+                            st.cache_data.clear()
                             st.success(f"Pengumuman {id_inf_target} berhasil diperbarui!")
                             st.rerun()
 
                         if hapus_i_btn:
                             df_inf_sisa_satu = df_inf_adm[df_inf_adm["ID_Info"] != id_inf_target].copy()
                             df_inf_sisa_satu.to_csv(FILE_INFO, index=False)
+                            st.cache_data.clear()
                             st.success(f"Pengumuman {id_inf_target} berhasil dihapus!")
                             st.rerun()
